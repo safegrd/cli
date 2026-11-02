@@ -229,6 +229,28 @@ func storageReason(r model.BackupReason) bool {
 	return r == model.BackupReasonStorage || r == model.BackupReasonNoDisk || r == model.BackupReasonQuota
 }
 
+// withDrillDecision takes the drill fields of after, a heartbeat sent once a
+// backup was taken, into hb, the pass's first heartbeat. Only the drill
+// fields: hb's backup and restore requests are already being acted on. A
+// nil after (the remote server unreachable) leaves hb as it was.
+func withDrillDecision(hb, after *model.HeartbeatResponse) *model.HeartbeatResponse {
+	if after == nil {
+		return hb
+	}
+	if hb == nil {
+		// No first heartbeat: the drill is all there is to take.
+		hb = &model.HeartbeatResponse{}
+	}
+	merged := *hb
+	merged.TriggerFireDrill = after.TriggerFireDrill
+	merged.DrillSnapshotID = after.DrillSnapshotID
+	merged.DrillRequestID = after.DrillRequestID
+	merged.NextDrillDue = after.NextDrillDue
+	merged.FireDrillsIncluded = after.FireDrillsIncluded
+	merged.SandboxDrillsIncluded = after.SandboxDrillsIncluded
+	return &merged
+}
+
 // pendingDrill is a drill the remote server asked for this tick, run after
 // every surface's backup.
 type pendingDrill struct {

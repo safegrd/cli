@@ -168,12 +168,13 @@ func TestTheDaemonIgnoresTriggerBackupAndRunsARequestOnce(t *testing.T) {
 		t.Fatalf("first tick backed up %d times, want 1", got)
 	}
 	// The remote server hears that the backup is starting before the
-	// snapshot arrives, so the console can show it running meanwhile.
+	// snapshot arrives, so the console can show it running meanwhile, and
+	// is asked again after it, so the drill it decides names that snapshot.
 	fake.mu.Lock()
 	events := strings.Join(fake.events, " ")
 	fake.mu.Unlock()
-	if events != "beat beat:running snapshot" {
-		t.Fatalf("the first tick's calls were %q, want the heartbeat, one saying the backup is starting, then the snapshot", events)
+	if events != "beat beat:running snapshot beat" {
+		t.Fatalf("the first tick's calls were %q, want the heartbeat, one saying the backup is starting, the snapshot, then a heartbeat for the drill", events)
 	}
 	// The sidecar records no lock: worm_mode defaults to COMPLIANCE, and a
 	// directory on the host has no Object Lock to apply it.

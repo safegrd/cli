@@ -541,7 +541,7 @@ func enrollNextSteps(hasSurfaces, fromEnv bool, laravelDir string) string {
 		// The same three steps the console's host step shows.
 		b.WriteString("\n   Next: check every surface opens from this host. The console shows the result:\n")
 		b.WriteString("     safegrd doctor\n")
-		b.WriteString("   Take the first backups now, and watch them land in the console:\n")
+		b.WriteString("   Take the first backups and their Fire Drills now, and watch them land in the console:\n")
 		b.WriteString("     safegrd daemon run --once\n")
 		if fromEnv {
 			b.WriteString("   SAFEGRD_DATABASE_URL names the database, and the service reads only its own\n")
@@ -551,7 +551,7 @@ func enrollNextSteps(hasSurfaces, fromEnv bool, laravelDir string) string {
 	case laravelDir != "":
 		b.WriteString("\n   Next: this directory is a Laravel app. Add it as a surface:\n")
 		fmt.Fprintf(&b, "     safegrd init --laravel %s\n", laravelDir)
-		b.WriteString("   Take the first backup now, and watch it land in the console:\n")
+		b.WriteString("   Take the first backup and its Fire Drill now, and watch them land in the console:\n")
 		b.WriteString("     safegrd daemon run --once\n")
 		keepRunning()
 	default:

@@ -1236,13 +1236,21 @@ func reconcileSurfaces(ctx context.Context, c *config.CLIConfig, stateDir string
 			sState.backupRunning = true
 			sendHeartbeat(ctx, c, nodeID, sState, tick, &surface)
 			sState.backupRunning = false
-			if _, err := backupSurfaceNow(ctx, c, &surface, sState, nodeID, lockDir, statePath, daemonState); err != nil {
+			meta, err := backupSurfaceNow(ctx, c, &surface, sState, nodeID, lockDir, statePath, daemonState)
+			if err != nil {
 				hasErrors = true
 				// No snapshot will end the backup the heartbeat above
 				// announced. A single pass sends no later heartbeat, so the
 				// console would show it running, and refuse a backup of the
 				// surface elsewhere, for a day.
 				sendHeartbeat(ctx, c, nodeID, sState, tick, &surface)
+			} else if meta != nil {
+				// The heartbeat that decided this pass's drill went before
+				// this backup existed, so a surface's first backup was never
+				// drilled until the next pass, and one `daemon run --once`
+				// ended with a backup and no proof it restores. Asked again
+				// now, the remote server names the snapshot just taken.
+				hb = withDrillDecision(hb, sendHeartbeat(ctx, c, nodeID, sState, tick, &surface))
 			}
 		}
 
