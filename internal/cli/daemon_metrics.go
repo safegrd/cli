@@ -25,7 +25,7 @@ import (
 // reads the state file the daemon writes after every backup, so what it
 // shows is what the daemon last recorded, whichever process recorded it.
 func startMetricsServer(ctx context.Context, addr, statePath string) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := metricsListenConfig().Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("daemon.metrics_addr %s: %w", addr, err)
 	}
@@ -44,6 +44,16 @@ func startMetricsServer(ctx context.Context, addr, statePath string) error {
 		}
 	}()
 	return nil
+}
+
+// metricsListenConfig listens over plain TCP. Go opens Multipath TCP
+// listeners by default on Linux, and a scrape needs none of it: CVE-2026-98432,
+// a use-after-free in the kernel's TCP handshake, is reported to give root
+// remotely through an MPTCP listener.
+func metricsListenConfig() *net.ListenConfig {
+	lc := &net.ListenConfig{}
+	lc.SetMultipathTCP(false)
+	return lc
 }
 
 func metricsHandler(statePath string) http.Handler {

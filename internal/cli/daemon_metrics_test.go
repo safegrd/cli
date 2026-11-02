@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,5 +82,16 @@ func TestAPingNamesTheChecksFieldNotItsURL(t *testing.T) {
 	}
 	if err := ping(context.Background(), "daemon.ping_url", "ftp://example.com/x", "", ""); err == nil {
 		t.Fatal("an ftp URL was pinged")
+	}
+}
+
+// Go listens over Multipath TCP by default on Linux; the metrics endpoint
+// does not.
+func TestTheMetricsEndpointListensWithoutMultipathTCP(t *testing.T) {
+	if !(&net.ListenConfig{}).MultipathTCP() {
+		t.Fatal("Go's default no longer listens over Multipath TCP; this test proves nothing")
+	}
+	if metricsListenConfig().MultipathTCP() {
+		t.Fatal("the metrics endpoint listens over Multipath TCP")
 	}
 }
