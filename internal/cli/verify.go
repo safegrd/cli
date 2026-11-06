@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -95,17 +96,25 @@ not reported as a drill.
 				}
 				sandboxURL = resolved
 			}
-			if surfaceSel != "" {
-				if snapshotID != "" {
-					return fmt.Errorf("--surface drills a watched surface's newest checked backup; leave out --snapshot")
-				}
-				if inMemory {
-					sandboxURL = ""
-				}
-				return verifyWatchedSurface(cmd.Context(), surfaceSel, sandboxURL)
+			if surfaceSel != "" && snapshotID != "" {
+				return fmt.Errorf("--surface drills that surface's newest backup, and --snapshot names one; leave out one of them")
 			}
 			if snapshotID == "" {
-				return fmt.Errorf("--snapshot is required")
+				// The newest backup of this host's surface: what the console
+				// and an alert mean by "run safegrd verify there".
+				s, err := verifySurface(surfaceSel)
+				if err != nil {
+					return err
+				}
+				if s != nil && s.Watch != nil {
+					if inMemory {
+						sandboxURL = ""
+					}
+					return verifyWatchedSurface(cmd.Context(), s.ID, sandboxURL)
+				}
+				if snapshotID, err = newestSnapshotToVerify(cmd.Context(), s); err != nil {
+					return err
+				}
 			}
 			checks, err := loadDrillChecks(checksFile)
 			if err != nil {
@@ -157,8 +166,11 @@ not reported as a drill.
 				cfg.Storage.SecretAccessKey = resolved
 			}
 
-			// Load private key
+			// Load private key. keyFile and keyErr are the key file that
+			// could not be read, for the refusal if nothing else gives one.
 			resolvedKey := privKey
+			var keyFile string
+			var keyErr error
 			if resolvedKey != "" {
 				resolved, err := ResolveSecretRef("private-key", resolvedKey)
 				if err != nil {
@@ -175,9 +187,8 @@ not reported as a drill.
 					path = cfg.Encryption.KeyPath
 				}
 				if path != "" {
-					loaded, err := crypto.LoadPrivateKey(path)
-					if err == nil {
-						resolvedKey = loaded
+					if resolvedKey, keyErr = crypto.LoadPrivateKey(path); keyErr != nil {
+						keyFile = path
 					}
 				}
 			}
@@ -190,7 +201,7 @@ not reported as a drill.
 			resolvedKey = withManagedIdentity(ctx, cfg, resolvedKey, heldKeyQuery{snapshotID: snapshotID}, true)
 
 			if resolvedKey == "" {
-				return fmt.Errorf("decryption key required for verification: specify --private-key or configure ~/.safegrd/keys/daemon.key")
+				return noKeyError("verify", keyFile, keyErr)
 			}
 
 			storageCfg, routeErr := storageOrCopy(ctx, fromBucket)
@@ -348,7 +359,7 @@ not reported as a drill.
 						fmt.Printf("   Tables:          %d\n", report.TablesRestored)
 						fmt.Printf("   Rows:            %s\n", formatNumber(report.RowsRestored))
 					}
-					fmt.Printf("   Certificate:     %s\n", report.CertificateHash)
+					fmt.Printf("   Certificate:     %s\n", certificate(verifier, report))
 					return nil
 				}
 
@@ -375,7 +386,7 @@ not reported as a drill.
 				fmt.Printf("   Duration:        %s\n", time.Duration(report.DurationMs*int64(time.Millisecond)).Round(time.Millisecond))
 				fmt.Printf("   Tables restored: %d\n", report.TablesRestored)
 				fmt.Printf("   Rows restored:   %d\n", report.RowsRestored)
-				fmt.Printf("   Certificate:     %s\n", report.CertificateHash)
+				fmt.Printf("   Certificate:     %s\n", certificate(verifier, report))
 				fmt.Println("\nAssertions:")
 				for _, a := range report.Assertions {
 					fmt.Printf("   [%s] %s (Expected: %s, Actual: %s)%s\n", assertionWord(a), a.Name, a.Expected, a.Actual, notRunWhy(a))
@@ -401,8 +412,8 @@ not reported as a drill.
 		},
 	}
 
-	cmd.Flags().StringVar(&snapshotID, "snapshot", "", "Snapshot ID to verify (required)")
-	cmd.Flags().StringVar(&surfaceSel, "surface", "", "Drill the backup a watched surface (watch:) last read, where the other tool put it, instead of a snapshot")
+	cmd.Flags().StringVar(&snapshotID, "snapshot", "", "Snapshot ID to verify (default: the newest backup of this host's surface)")
+	cmd.Flags().StringVar(&surfaceSel, "surface", "", "Drill this surface's newest backup, when the config has several. For a watched surface (watch:), the backup it last read, where the other tool put it")
 	cmd.Flags().BoolVar(&keep, "keep-sandbox", false, "When a sandbox drill fails, record that the sandbox is kept for a person to look at")
 	cmd.Flags().BoolVar(&showURL, "show-url", false, "When a sandbox drill fails, print the sandbox's URL with its password")
 	cmd.Flags().BoolVar(&inMemory, "in-memory", false, "Restore in memory only, even with --sandbox-target (the default without it)")
@@ -424,6 +435,93 @@ not reported as a drill.
 	cmd.AddCommand(newVerifyHistoryCmd())
 
 	return cmd
+}
+
+// verifySurface is the surface verify drills when no snapshot is named: the
+// one --surface names, or the config's only one. nil is a host with no
+// surfaces, whose backups are its own node's.
+func verifySurface(id string) (*config.SurfaceConfig, error) {
+	ids := make([]string, 0, len(cfg.Surfaces))
+	for i := range cfg.Surfaces {
+		if id != "" && cfg.Surfaces[i].ID == id {
+			return &cfg.Surfaces[i], nil
+		}
+		ids = append(ids, cfg.Surfaces[i].ID)
+	}
+	switch {
+	case id != "" && len(ids) == 0:
+		return nil, fmt.Errorf("--surface %s: this config has no surfaces. Name a backup with --snapshot <id>; 'safegrd list' shows them", id)
+	case id != "":
+		return nil, fmt.Errorf("--surface %s: this config has no surface of that id. Its surfaces: %s", id, strings.Join(ids, ", "))
+	case len(ids) == 1:
+		return &cfg.Surfaces[0], nil
+	case len(ids) > 1:
+		return nil, fmt.Errorf("this config has %d surfaces (%s). Name the one to drill with --surface <id>, "+
+			"or a backup with --snapshot <id> ('safegrd list' shows them)", len(ids), strings.Join(ids, ", "))
+	}
+	return nil, nil
+}
+
+// newestSnapshotToVerify is the newest backup of surface s on this host, or
+// of the host itself when s is nil, as the remote server recorded it. The
+// daemon's state names the last one this host took, for a host the remote
+// server cannot answer for. The first line says which was picked.
+func newestSnapshotToVerify(ctx context.Context, s *config.SurfaceConfig) (string, error) {
+	what, backupCmd := "this host", "safegrd backup"
+	var st *SurfaceState
+	if s != nil {
+		what, backupCmd = "surface "+s.ID, "safegrd backup --surface "+s.ID
+		st = loadDaemonState(filepath.Join(resolveStateDir("", cfg), "daemon_state.json")).Surfaces[s.ID]
+	}
+	fromState := func() string {
+		if st != nil {
+			return st.LastSnapshotID
+		}
+		return ""
+	}
+	var askErr error
+	if hostIsEnrolled(cfg) && cfg.NodeID != "" {
+		node := cfg.NodeID
+		if s != nil {
+			// The node the remote server files a surface's backups under.
+			node = cfg.NodeID + "--" + strings.ToLower(s.ID)
+			if st != nil && st.ServerNodeID != "" {
+				node = st.ServerNodeID
+			}
+		}
+		var page struct {
+			Items []*model.SnapshotMetadata `json:"items"`
+		}
+		q := url.Values{"node_id": {node}, "limit": {"1"}}
+		if _, err := getJSON(ctx, cfg, "/api/v1/snapshots?"+q.Encode(), &page); err != nil {
+			askErr = err
+		} else if len(page.Items) > 0 && page.Items[0] != nil && page.Items[0].SnapshotID != "" {
+			m := page.Items[0]
+			fmt.Printf("Verifying %s, the newest backup of %s (taken %s).\n", m.SnapshotID, what, m.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+			return m.SnapshotID, nil
+		}
+	}
+	if id := fromState(); id != "" {
+		fmt.Printf("Verifying %s, the last backup of %s this host took.\n", id, what)
+		return id, nil
+	}
+	if askErr != nil {
+		return "", fmt.Errorf("could not ask the remote server for the newest backup of %s: %w. Name one with --snapshot <id>; 'safegrd list' shows them", what, askErr)
+	}
+	if !hostIsEnrolled(cfg) {
+		return "", fmt.Errorf("--snapshot is required: this host is not enrolled, and has no record of a backup of %s. Run 'safegrd list' for the IDs", what)
+	}
+	return "", fmt.Errorf("no backup of %s is recorded yet. Take one with '%s', then run this again", what, backupCmd)
+}
+
+// certificate is a drill's certificate hash as verify prints it, marked when
+// the remote server did not record the report: the warning above says why,
+// and the console has no record of this certificate.
+func certificate(v *runner.Verifier, report *model.VerificationReport) string {
+	if v != nil && v.NotRecorded() != nil {
+		return report.CertificateHash + " (not recorded: see the warning above)"
+	}
+	return report.CertificateHash
 }
 
 func newVerifyHistoryCmd() *cobra.Command {

@@ -8,6 +8,7 @@ import (
 	"filippo.io/age"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -487,6 +488,23 @@ func withManagedIdentity(ctx context.Context, cfg *config.CLIConfig, local strin
 		return strings.Join(keys, "\n")
 	}
 	return local + "\n" + strings.Join(keys, "\n")
+}
+
+// noKeyError is the refusal of a command that decrypts and found no key.
+// path and loadErr are the key file it tried and why it could not read it,
+// when it tried one: a missing or unreadable file is said as itself, with the
+// path the config or --key-path named.
+func noKeyError(what, path string, loadErr error) error {
+	switch {
+	case loadErr != nil && errors.Is(loadErr, fs.ErrNotExist):
+		return fmt.Errorf("%s needs the private key, and %s is missing. "+
+			"Put the key file back from your copy, or pass --key-path, --private-key or SAFEGRD_PRIVATE_KEY", what, path)
+	case loadErr != nil:
+		return fmt.Errorf("%s needs the private key, and the key file could not be used: %v. "+
+			"Fix the file, or pass --key-path, --private-key or SAFEGRD_PRIVATE_KEY", what, loadErr)
+	}
+	return fmt.Errorf("%s needs the private key, and this host has none configured: "+
+		"pass --key-path, --private-key or SAFEGRD_PRIVATE_KEY", what)
 }
 
 // keyLocation is where this host looks for its own key, for an error that

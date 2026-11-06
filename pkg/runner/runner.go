@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +44,9 @@ type Verifier struct {
 	// Unreported runs the restore without sending its report: verify
 	// --query restores to read rows for a person, which is not a drill.
 	Unreported bool
+	// notRecorded is why the last report did not reach the remote server's
+	// record, or nil (NotRecorded).
+	notRecorded error
 	// storageFailed is set when the last drill failed because the storage
 	// would not give the snapshot back, as opposed to a restore that failed.
 	storageFailed bool
@@ -215,7 +219,7 @@ func (v *Verifier) RunFireDrill(ctx context.Context, snapshotID, privateKey, san
 	}
 
 	// 7. Submit certificate report to SafeGrd remote server
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 
 	return report, nil
 }
@@ -559,7 +563,7 @@ func (v *Verifier) RunDryRestore(ctx context.Context, snapshotID, privateKey str
 
 	// Unconditional: submitReport says so when there is no server, rather than
 	// a drill quietly existing only on this screen.
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 
 	return report, dryResult, nil
 }
@@ -575,44 +579,56 @@ func (v *Verifier) failEarly(ctx context.Context, report *model.VerificationRepo
 	report.CompletedAt = time.Now()
 	report.DurationMs = drillMilliseconds(report.CompletedAt.Sub(started))
 	report.CertificateHash = computeCertificateHash(report)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 }
 
-func (v *Verifier) submitReport(ctx context.Context, report *model.VerificationReport) {
+// sendReport submits a drill's report and keeps the answer for NotRecorded.
+func (v *Verifier) sendReport(ctx context.Context, report *model.VerificationReport) {
+	v.notRecorded = v.submitReport(ctx, report)
+}
+
+// NotRecorded is why the remote server has no record of the last drill's
+// report, or nil when it recorded it or the run sends none (Unreported). The
+// warning is printed to stderr when it happens. A caller that shows the
+// certificate checks this first: one the remote server never received is
+// not on the console or in the attestation record.
+func (v *Verifier) NotRecorded() error { return v.notRecorded }
+
+// submitReport sends the report to the remote server. It returns nil when
+// the server recorded it, and otherwise why not, after saying so on stderr.
+func (v *Verifier) submitReport(ctx context.Context, report *model.VerificationReport) error {
 	// Not part of the certificate hash, so it is set here, where every
 	// drill's report passes.
 	if v.sandboxDrill && v.KeepFailedSandbox && report.Status != model.VerificationStatusPassed {
 		report.SandboxKept = true
 	}
 	if v.Unreported {
-		return
+		return nil
 	}
 	if v.serverURL == "" {
 		fmt.Fprintf(os.Stderr, "\nWarning: Not recorded: no remote server configured for this run.\n"+
 			"    The verification above is real; nothing outside this machine knows it happened.\n")
-		return
+		return errors.New("no remote server configured")
 	}
 	if v.serverToken == "" {
 		fmt.Fprintf(os.Stderr, "\nWarning: NOT RECORDED: no server.token in this config, so the remote server cannot be told.\n"+
 			"    The verification above is real; nothing outside this machine knows it happened.\n")
-		return
+		return fmt.Errorf("no server.token in this config")
 	}
 
 	data, err := json.Marshal(report)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nWarning: NOT RECORDED: could not encode the verification: %v\n", err)
-		return
+		return fmt.Errorf("could not encode the report: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", v.serverURL+"/api/v1/verifications", bytes.NewReader(data))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nWarning: NOT RECORDED: %v\n", err)
-		return
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if v.serverToken != "" {
-		req.Header.Set("Authorization", "Bearer "+v.serverToken)
-	}
+	req.Header.Set("Authorization", "Bearer "+v.serverToken)
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
@@ -620,7 +636,7 @@ func (v *Verifier) submitReport(ctx context.Context, report *model.VerificationR
 		fmt.Fprintf(os.Stderr, "\nWarning: NOT RECORDED: could not reach %s: %v\n"+
 			"    The verification itself is valid and shown above, but the remote server\n"+
 			"    has no record of it.\n", v.serverURL, err)
-		return
+		return fmt.Errorf("could not reach %s: %w", v.serverURL, err)
 	}
 	defer resp.Body.Close()
 
@@ -635,7 +651,11 @@ func (v *Verifier) submitReport(ctx context.Context, report *model.VerificationR
 			body.Error, body.NextDrillDue = "", ""
 		}
 		fmt.Fprint(os.Stderr, notRecordedByPlan(body.Error, body.NextDrillDue))
-		return
+		why := strings.TrimSpace(body.Error)
+		if why == "" {
+			why = "the plan does not record this drill"
+		}
+		return fmt.Errorf("HTTP 402: %s", why)
 	}
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
@@ -651,7 +671,9 @@ func (v *Verifier) submitReport(ctx context.Context, report *model.VerificationR
 		fmt.Fprintf(os.Stderr, "\nWarning: NOT RECORDED: %s rejected the verification: HTTP %d %s\n"+
 			"    The drill itself is valid and shown above.\n",
 			v.serverURL, resp.StatusCode, detail)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, detail)
 	}
+	return nil
 }
 
 // notRecordedByPlan says why the remote server declined to record a drill

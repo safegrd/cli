@@ -148,6 +148,6 @@ func (v *Verifier) RunExternalDrill(ctx context.Context, d ExternalDrill, sandbo
 		report.ErrorMessage = fmt.Sprintf("The %s read back are not the %s the check counted", item, item)
 	}
 	report.CertificateHash = computeCertificateHash(report)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 	return report, nil
 }

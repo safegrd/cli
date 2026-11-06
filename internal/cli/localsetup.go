@@ -161,3 +161,29 @@ func defaultNodeName() string {
 	}
 	return h
 }
+
+// noSetupHere is the refusal for a command that reads this host's setup when
+// there is none: no config file, and nothing in the environment standing in
+// for one. Run on the defaults, doctor and list made ./safegrd-storage in the
+// current directory and reported on it as if it were this host's storage.
+func noSetupHere() error {
+	path := cfgFile
+	if path == "" {
+		var err error
+		if path, err = config.DefaultConfigFile(); err != nil {
+			return nil
+		}
+	}
+	if fileExists(path) {
+		return nil
+	}
+	for _, v := range []string{"SAFEGRD_SERVER_TOKEN", "SAFEGRD_DATABASE_URL", "SAFEGRD_STORAGE_BUCKET", "SAFEGRD_PRIVATE_KEY", "SAFEGRD_PUBLIC_KEY"} {
+		if os.Getenv(v) != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("no config at %s. %s", path, noSetupFix)
+}
+
+// noSetupFix is how a host with no config gets one.
+const noSetupFix = "Run 'safegrd init', or 'safegrd login' then 'safegrd enroll'"

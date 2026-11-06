@@ -192,6 +192,6 @@ func (v *Verifier) RunRepoLaravelDrill(ctx context.Context, d RepoDrill, private
 		}
 	}
 	attachReadKeys(report, d.Backend)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 	return report, nil
 }

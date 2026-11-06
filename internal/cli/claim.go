@@ -63,7 +63,7 @@ func fetchClaim(serverURL, credential, code string) (*claimPreview, error) {
 	req.Header.Set("User-Agent", UserAgent())
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("could not ask %s about the claim: %w", serverURL, err)
+		return nil, serverFailure(fmt.Errorf("could not ask %s about the claim: %w", serverURL, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

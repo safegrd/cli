@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/safegrd/cli/pkg/config"
 	"github.com/safegrd/cli/pkg/crypto"
 	"github.com/safegrd/cli/pkg/model"
@@ -40,8 +41,22 @@ func newEnrollCmd() *cobra.Command {
 
 Pass a personal access token (sg_pat_...) to register a new node, or a node token
 (sg_tok_...) with --node-id to take over one the console already created. With
-neither, it uses the login saved by 'safegrd login'. --token takes env:VAR or
-file:/path, which keeps the token out of 'ps' and shell history.`,
+neither, it uses the login saved by 'safegrd login'. With no login either, and a
+terminal to answer on, it signs you in through the browser first, as 'safegrd
+login' does. --token takes env:VAR or file:/path, which keeps the token out of
+'ps' and shell history.
+
+Environment (a flag overrides its variable):
+  SAFEGRD_TOKEN        --token: a personal access token, or env:VAR or file:/path
+  SAFEGRD_CLAIM        --claim: the code the console shows for this host
+  SAFEGRD_PROJECT      --project
+  SAFEGRD_STORAGE      --storage: hosted or local
+  SAFEGRD_NODE_NAME    --node-name
+  SAFEGRD_KEY_CUSTODY  --key-custody: safegrd or local, for a key this command
+                       generates; a key already on this host stays on it
+
+The container image enrolls with these alone:
+  docker run --rm -it -e SAFEGRD_CLAIM=<code> -v safegrd:/home/safegrd/.safegrd ghcr.io/safegrd/cli enroll`,
 		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			serverURL := resolveServerURL()
 
@@ -50,18 +65,63 @@ file:/path, which keeps the token out of 'ps' and shell history.`,
 			}
 
 			var err error
-			if token, err = ResolveSecretRef("token", token); err != nil {
-				return err
+			if token != "" {
+				if token, err = ResolveSecretRef("token", token); err != nil {
+					return err
+				}
+			} else if v := strings.TrimSpace(os.Getenv("SAFEGRD_TOKEN")); v != "" {
+				// Not on a command line, so not in 'ps': read as a config
+				// value is, with env:VAR and file:/path and no warning.
+				if token, err = resolveConfigSecret("SAFEGRD_TOKEN", v); err != nil {
+					return err
+				}
+			}
+			// The rest of the variables the container image is run with. A
+			// flag given on the command line wins over its variable.
+			fromEnv := func(v *string, name string) {
+				if *v == "" {
+					*v = strings.TrimSpace(os.Getenv(name))
+				}
+			}
+			fromEnv(&claimCode, "SAFEGRD_CLAIM")
+			fromEnv(&projectID, "SAFEGRD_PROJECT")
+			fromEnv(&storageFlag, "SAFEGRD_STORAGE")
+			fromEnv(&nodeName, "SAFEGRD_NODE_NAME")
+			// SAFEGRD_KEY_CUSTODY is the console's answer, like a claim's:
+			// it covers a key this command generates. A key already on the
+			// host stays on it, where the flag asking otherwise is refused.
+			custodyFromEnv := false
+			if keyCustody == "" {
+				if v := strings.TrimSpace(os.Getenv("SAFEGRD_KEY_CUSTODY")); v != "" {
+					keyCustody, custodyFromEnv = v, true
+				}
 			}
 
 			// Refused before anything is generated. Checked after the local
 			// setup, a key made here would be found on the retry and adopted
 			// as the operator's own, which silently changes its custody.
 			if token == "" && apiKey == "" && (cfg == nil || !strings.HasPrefix(cfg.ServerToken, "sg_pat_")) {
-				return fmt.Errorf("no credential to enroll with, and this host is not logged in.\n" +
-					"  Run 'safegrd login' first (it prints a URL you can open on any device),\n" +
-					"  or pass --token sg_pat_... from Tokens in the console.\n" +
-					"  Nothing was changed")
+				standing, trial := nodeTokenStanding(cmd.Context(), serverURL, cfg)
+				enrolled := standing == tokenLive && cfg != nil && cfg.NodeID != "" && strings.HasPrefix(cfg.ServerToken, "sg_tok_")
+				switch {
+				case enrolled && claimCode != "":
+					return claimOnEnrolledHost(cfg.NodeID)
+				case !enrolled && stdinIsTerminal():
+					// Someone is at the terminal: sign them in, as the
+					// installer does before it enrolls. In a container
+					// started with -it this is the only way in.
+					fmt.Printf("This host has no login yet. Sign in to enroll it.\n")
+					if err := loginInBrowser(cmd.Context(), serverURL, false, standing, trial); err != nil {
+						return err
+					}
+					fmt.Println()
+				default:
+					return fmt.Errorf("no credential to enroll with, and this host is not logged in.\n" +
+						"  Run 'safegrd login' first (it prints a URL you can open on any device),\n" +
+						"  or set SAFEGRD_TOKEN, or pass --token, to a personal access token (sg_pat_...)\n" +
+						"  from Tokens in the console.\n" +
+						"  Nothing was changed")
+				}
 			}
 
 			// Did the operator bring their own key? Decided BEFORE the local
@@ -314,7 +374,7 @@ file:/path, which keeps the token out of 'ps' and shell history.`,
 				// A key already here stays here. Refused only when the flag asked
 				// for SafeGrd to hold it; a claim's answer covers keys it
 				// generates, and enrollment states that this one was not sent.
-				if claimChoseSafeGrd && keyExistedBeforeEnroll {
+				if (claimChoseSafeGrd || custodyFromEnv && keyCustody == "safegrd" && !heldAlready) && keyExistedBeforeEnroll {
 					keyCustody = "local"
 				}
 				if keyExistedBeforeEnroll && keyCustody == "safegrd" && !heldAlready {
@@ -387,14 +447,18 @@ file:/path, which keeps the token out of 'ps' and shell history.`,
 				client := &http.Client{Timeout: 5 * time.Second}
 				resp, err := client.Do(req)
 				if err != nil {
-					return fmt.Errorf("failed connecting to server: %w", err)
+					return serverFailure(fmt.Errorf("could not reach %s to enroll this host: %w", serverURL, err))
 				}
 				defer resp.Body.Close()
 
 				if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 					var errResp map[string]string
 					_ = json.NewDecoder(resp.Body).Decode(&errResp)
-					return fmt.Errorf("server rejected enrollment (HTTP %d): %s", resp.StatusCode, errResp["error"])
+					rejected := fmt.Errorf("server rejected enrollment (HTTP %d): %s", resp.StatusCode, errResp["error"])
+					if resp.StatusCode >= 500 {
+						return serverFailure(rejected)
+					}
+					return rejected
 				}
 				registered = true
 
@@ -521,6 +585,25 @@ file:/path, which keeps the token out of 'ps' and shell history.`,
 			"Ignored when you supplied your own key (an existing key is never sent).")
 
 	return cmd
+}
+
+// claimOnEnrolledHost refuses a claim code on a host that is enrolled. A
+// code is made for a new host, so the claim has no host to give its surfaces
+// to; surfaces for this one are named on its own row and fetched with claim.
+func claimOnEnrolledHost(nodeID string) error {
+	return fmt.Errorf("this host is already enrolled as %s, and a claim code is for a new host.\n"+
+		"  To protect more on this host, use Add surface on its row under Hosts in the console,\n"+
+		"  then run here:\n"+
+		"    safegrd claim\n"+
+		"  Nothing was changed", nodeID)
+}
+
+// stdinIsTerminal reports whether a person can answer on stdin. A character
+// device is not enough: /dev/null is one, and it is the stdin of cron, CI and
+// a command run with nothing attached.
+func stdinIsTerminal() bool {
+	fd := os.Stdin.Fd()
+	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
 // enrollNextSteps is what a newly registered host is told to run next. Every
@@ -694,7 +777,7 @@ func resolveEnrollmentOrg(serverURL, credential string) (string, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("could not ask %s which organization to enroll into: %w", serverURL, err)
+		return "", serverFailure(fmt.Errorf("could not ask %s which organization to enroll into: %w", serverURL, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -702,8 +785,12 @@ func resolveEnrollmentOrg(serverURL, credential string) (string, error) {
 			"Check the token, or pass --org if it cannot list organizations", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("could not resolve the organization to enroll into (HTTP %d). "+
+		err := fmt.Errorf("could not resolve the organization to enroll into (HTTP %d). "+
 			"Pass --org <id> to name it", resp.StatusCode)
+		if resp.StatusCode >= 500 {
+			return "", serverFailure(err)
+		}
+		return "", err
 	}
 
 	var orgs []struct {

@@ -17,6 +17,8 @@ import (
 // server, for this command only.
 func resolveIdentity(ctx context.Context, keyPath, privKey string) (string, error) {
 	key := privKey
+	var keyFile string
+	var keyErr error
 	if key != "" {
 		resolved, err := ResolveSecretRef("private-key", key)
 		if err != nil {
@@ -33,8 +35,8 @@ func resolveIdentity(ctx context.Context, keyPath, privKey string) (string, erro
 			p = cfg.Encryption.KeyPath
 		}
 		if p != "" {
-			if loaded, err := crypto.LoadPrivateKey(p); err == nil {
-				key = loaded
+			if key, keyErr = crypto.LoadPrivateKey(p); keyErr != nil {
+				keyFile = p
 			}
 		}
 	}
@@ -44,7 +46,7 @@ func resolveIdentity(ctx context.Context, keyPath, privKey string) (string, erro
 		key = withManagedIdentity(ctx, cfg, "", heldKeyQuery{recipient: strings.TrimSpace(cfg.Encryption.PublicKey)}, true)
 	}
 	if key == "" {
-		return "", fmt.Errorf("decryption key required: specify --private-key or configure ~/.safegrd/keys/daemon.key")
+		return "", noKeyError("check --read-data", keyFile, keyErr)
 	}
 	return key, nil
 }

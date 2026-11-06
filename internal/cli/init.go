@@ -140,29 +140,60 @@ they are, so it can run after 'safegrd enroll'.`,
 					"then replace the storage block in the config with the sftp one at safegrd.dev/docs/storage. Nothing was written")
 			}
 
+			// The storage is checked before anything is written: a key made
+			// for a setup that is then refused stays behind for the retry.
+			switch config.StorageType(storageType) {
+			case config.StorageTypeLocal, config.StorageTypeHosted:
+			case config.StorageTypeS3:
+				if strings.TrimSpace(s3Bucket) == "" {
+					return fmt.Errorf("--storage s3 needs --s3-bucket. Nothing was written")
+				}
+				probe := config.StorageConfig{Type: config.StorageTypeS3, WORMMode: config.WORMMode(wormMode)}
+				if _, err := probe.ResolveWORMMode(); err != nil {
+					return fmt.Errorf("--worm-mode: %w. Nothing was written", err)
+				}
+			default:
+				return fmt.Errorf("--storage %q: want local, s3 or hosted. Nothing was written", storageType)
+			}
+
 			configDir, err := setupDir()
 			if err != nil {
 				return err
 			}
 
-			// 1. Generate asymmetric Age keypair
-			kp, err := crypto.GenerateKeyPair()
-			if err != nil {
-				return fmt.Errorf("failed generating asymmetric keypair: %w", err)
-			}
-
+			// 1. The age keypair. A key already where init puts it, from
+			// 'safegrd keygen' or a setup that stopped before writing a
+			// config, is kept: no config names it yet, and it may be the
+			// key the operator meant this host to use. --force means
+			// "start over", and replaces it.
 			keyPath := filepath.Join(configDir, "keys", "daemon.key")
-			// --force means "replace the config", and replaces the key as well.
-			save := crypto.SavePrivateKey
-			if initForce {
-				save = crypto.OverwritePrivateKey
+			var kp *crypto.KeyPair
+			if existing, loadErr := crypto.LoadPrivateKey(keyPath); !initForce && loadErr == nil {
+				recipient, err := recipientFor(existing)
+				if err != nil {
+					return fmt.Errorf("the age identity at %s could not be read: %w. Nothing was written", keyPath, err)
+				}
+				kp = &crypto.KeyPair{PublicKey: recipient, PrivateKey: existing}
+				fmt.Printf("Kept the age identity already at %s\n", keyPath)
+				fmt.Printf("   Public key:  %s\n", kp.PublicKey)
+			} else if !initForce && fileExists(keyPath) {
+				return fmt.Errorf("%s is there and could not be read as an age identity: %w. "+
+					"Move it aside or fix it, then run init again. Nothing was written", keyPath, loadErr)
+			} else {
+				if kp, err = crypto.GenerateKeyPair(); err != nil {
+					return fmt.Errorf("failed generating asymmetric keypair: %w", err)
+				}
+				save := crypto.SavePrivateKey
+				if initForce {
+					save = crypto.OverwritePrivateKey
+				}
+				if err := save(kp.PrivateKey, keyPath); err != nil {
+					return fmt.Errorf("failed saving private key: %w", err)
+				}
+				fmt.Printf("Generated an age X25519 keypair\n")
+				fmt.Printf("   Public key:  %s\n", kp.PublicKey)
+				fmt.Printf("   Private key: %s (mode 0600)\n", keyPath)
 			}
-			if err := save(kp.PrivateKey, keyPath); err != nil {
-				return fmt.Errorf("failed saving private key: %w", err)
-			}
-			fmt.Printf("Generated an age X25519 keypair\n")
-			fmt.Printf("   Public key:  %s\n", kp.PublicKey)
-			fmt.Printf("   Private key: %s (mode 0600)\n", keyPath)
 
 			// 2. Prepare Config
 			nodeID := "node-" + uuid.New().String()[:8]
@@ -192,24 +223,14 @@ they are, so it can run after 'safegrd enroll'.`,
 				},
 			}
 
-			switch cfg.Storage.Type {
-			case config.StorageTypeLocal, config.StorageTypeS3:
-			case config.StorageTypeHosted:
+			if cfg.Storage.Type == config.StorageTypeHosted {
 				// The lease supplies the bucket, the prefix, the credential and
 				// the plan's retention; nothing about it belongs in the file.
 				cfg.Storage = config.StorageConfig{Type: config.StorageTypeHosted, WORMMode: config.WORMModeCompliance}
-			default:
-				return fmt.Errorf("--storage %q: want local, s3 or hosted", storageType)
 			}
 
 			if cfg.Storage.Type == config.StorageTypeLocal && cfg.Storage.LocalPath == "" {
 				cfg.Storage.LocalPath = filepath.Join(configDir, "storage")
-			}
-
-			if cfg.Storage.Type == config.StorageTypeS3 {
-				if _, err := cfg.Storage.ResolveWORMMode(); err != nil {
-					return fmt.Errorf("--worm-mode: %w. Nothing was written", err)
-				}
 			}
 
 			// Verify S3 Object Lock if S3 storage is configured
@@ -255,7 +276,14 @@ they are, so it can run after 'safegrd enroll'.`,
 				printLaravelSchedule(dbSurface.ID, false)
 				return nil
 			}
-			fmt.Println("Local setup complete.")
+			switch cfg.Storage.Type {
+			case config.StorageTypeS3:
+				fmt.Printf("Setup complete: backups go to s3://%s.\n", cfg.Storage.Bucket)
+			case config.StorageTypeHosted:
+				fmt.Println("Setup complete: backups go to SafeGrd-hosted storage once this host is enrolled.")
+			default:
+				fmt.Printf("Local setup complete: backups go to %s.\n", cfg.Storage.LocalPath)
+			}
 			fmt.Println("   Keep a copy of the private key file somewhere safe. It is the key that opens these backups.")
 			fmt.Println()
 			if cfg.Storage.Type == config.StorageTypeHosted {

@@ -917,7 +917,7 @@ func verifyRepoSnapshot(ctx context.Context, rs *repoSnapshot, privateKey string
 			time.Duration(report.DurationMs*int64(time.Millisecond)).Round(time.Millisecond))
 	}
 	fmt.Printf("   Verification ID: %s\n", report.VerificationID)
-	fmt.Printf("   Certificate:     %s\n", report.CertificateHash)
+	fmt.Printf("   Certificate:     %s\n", certificate(verifier, report))
 	return nil
 }
 

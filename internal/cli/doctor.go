@@ -83,6 +83,13 @@ host: the bucket is in another account from the database, this host's storage
 key cannot delete, Object Lock is in compliance mode, a drill passed within 7
 days, and an agent is given a personal access token. Each failure names its fix.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Nothing to check, and checking the defaults made a storage
+			// directory wherever doctor ran.
+			if err := noSetupHere(); err != nil {
+				msg, _, _ := strings.Cut(err.Error(), ". ")
+				return printAndEvaluateResults("Doctor", []CheckResult{{Name: "Config File", Status: "FAIL",
+					Message: msg, Fix: noSetupFix}}, jsonOut)
+			}
 			if agentProof {
 				return printAndEvaluateResults("Agent-proof check", runAgentProofChecks(cfg), jsonOut)
 			}
@@ -271,7 +278,8 @@ func runValidationChecks(path string, c *config.CLIConfig) []CheckResult {
 		results = append(results, CheckResult{
 			Name:    "Surfaces Defined",
 			Status:  "WARN",
-			Message: "no surfaces defined in config (0 protected targets)",
+			Message: "no surfaces in the config, so the daemon backs up nothing",
+			Fix:     "add one under surfaces: in the config (safegrd.dev/docs/config), or on an enrolled host use Add surface on its row in the console, then run 'safegrd claim'",
 		})
 	} else {
 		ids := make([]string, 0)
@@ -425,10 +433,15 @@ func runDoctorChecks(path string, c *config.CLIConfig) []CheckResult {
 				"Put the key file back from your copy", c.Encryption.KeyPath),
 		})
 	} else if resolvedKey == "" {
+		fix := "set encryption.key_path to the key file, or SAFEGRD_PRIVATE_KEY to the key"
+		if c.Encryption.KeyPath != "" {
+			fix = "put the key file at " + c.Encryption.KeyPath + ", or set SAFEGRD_PRIVATE_KEY to the key"
+		}
 		results = append(results, CheckResult{
 			Name:    "Decryption Private Key",
 			Status:  "WARN",
-			Message: "private key not configured on host; restores & Fire Drills disabled",
+			Message: "no private key on this host, so it cannot restore or drill its backups",
+			Fix:     fix,
 		})
 	} else if strings.HasPrefix(resolvedKey, "AGE-SECRET-KEY-1") {
 		results = append(results, CheckResult{
@@ -631,9 +644,13 @@ func runDoctorChecks(path string, c *config.CLIConfig) []CheckResult {
 		}
 	}
 
-	nctx, ncancel := context.WithTimeout(context.Background(), 10*time.Second)
-	results = append(results, nodeRecordChecks(nctx, c)...)
-	ncancel()
+	// Custody is a fact about a key. A host that has none and is not
+	// enrolled has nothing to state it of.
+	if hostIsEnrolled(c) || c.Encryption.PublicKey != "" {
+		nctx, ncancel := context.WithTimeout(context.Background(), 10*time.Second)
+		results = append(results, nodeRecordChecks(nctx, c)...)
+		ncancel()
+	}
 
 	// 4. Surface Target Reachability
 	for _, s := range c.Surfaces {
@@ -739,15 +756,23 @@ func credentialProvenanceCheck(c *config.CLIConfig) []CheckResult {
 		}
 		return "PASS"
 	}
+	fix := func(source, how string) string {
+		if source == "not configured" {
+			return how
+		}
+		return ""
+	}
 
 	out := []CheckResult{
-		{Name: "Encryption Recipient Source", Status: status(src.PublicKey), Message: src.PublicKey},
+		{Name: "Encryption Recipient Source", Status: status(src.PublicKey), Message: src.PublicKey,
+			Fix: fix(src.PublicKey, "run 'safegrd init', or set encryption.public_key or SAFEGRD_PUBLIC_KEY")},
 	}
 	// A host that lists surfaces names each one's credential on its own
 	// line; the top-level database_url is the single-database form, and a
 	// warning that it is unset is about nothing this host uses.
 	if len(c.Surfaces) == 0 || c.DatabaseURL != "" {
-		out = append([]CheckResult{{Name: "Database Credential Source", Status: status(src.DatabaseURL), Message: src.DatabaseURL}}, out...)
+		out = append([]CheckResult{{Name: "Database Credential Source", Status: status(src.DatabaseURL), Message: src.DatabaseURL,
+			Fix: fix(src.DatabaseURL, "add the database under surfaces: in the config, with its URL read from the environment (safegrd.dev/docs/config), or set SAFEGRD_DATABASE_URL")}}, out...)
 	}
 	switch {
 	case src.CAErr != nil:
@@ -1003,11 +1028,11 @@ func ignoredConfigKeys(c *config.CLIConfig) []string {
 	var out []string
 	add := func(set bool, key, what string) {
 		if set {
-			out = append(out, key+" is not acted on yet: "+what)
+			out = append(out, key+" is not acted on: "+what)
 		}
 	}
 	add(c.Defaults.Timezone != "" && !strings.EqualFold(c.Defaults.Timezone, "UTC"), "defaults.timezone",
-		"schedules are intervals from the last success, not wall-clock times")
+		"times of day and cron lines are read in UTC, or in the host's time zone on a surface with clock: local")
 	return out
 }
 

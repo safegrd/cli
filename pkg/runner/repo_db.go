@@ -223,7 +223,7 @@ func (v *Verifier) RunRepoDatabaseDrill(ctx context.Context, d RepoDrill, privat
 			}
 		}
 		attachReadKeys(report, d.Backend)
-		v.submitReport(ctx, report)
+		v.sendReport(ctx, report)
 		return report, nil
 	}
 
@@ -308,6 +308,6 @@ func (v *Verifier) RunRepoDatabaseDrill(ctx context.Context, d RepoDrill, privat
 		report.ErrorMessage = drillFailureMessage(allPassed, failedChecks, len(v.Checks))
 	}
 	attachReadKeys(report, d.Backend)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 	return report, nil
 }

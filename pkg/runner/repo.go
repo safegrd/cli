@@ -178,7 +178,7 @@ func (v *Verifier) RunRepoDrill(ctx context.Context, d RepoDrill, privateKey str
 	report.Status = model.VerificationStatusPassed
 	report.CertificateHash = computeCertificateHash(report)
 	attachReadKeys(report, d.Backend)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 	return report, nil
 }
 

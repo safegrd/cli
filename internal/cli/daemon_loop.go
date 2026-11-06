@@ -573,6 +573,10 @@ func runUnattendedDrill(ctx context.Context, c *config.CLIConfig, d pendingDrill
 		st.DrillFailures++
 		st.setDrill(model.DrillStatusFailed, failedDrillReason(report), report.ErrorMessage)
 		fmt.Fprintf(os.Stderr, "Error: Surface %s: Fire Drill FAILED for %s: %s\n", s.ID, snapshotID, report.ErrorMessage)
+	case drillNotRecorded(c, verifier):
+		st.DrillFailures = 0
+		st.LastDrillSnapshotID = snapshotID
+		sayDrillNotRecorded(s, st, how, snapshotID, verifier.NotRecorded())
 	default:
 		st.DrillFailures = 0
 		if shallow != "" {
@@ -603,6 +607,22 @@ func runUnattendedDrill(ctx context.Context, c *config.CLIConfig, d pendingDrill
 			fmt.Fprintf(os.Stderr, "Error: Surface %s: %v\n", s.ID, err)
 		}
 	}
+}
+
+// drillNotRecorded reports whether a drill that passed is missing from the
+// remote server's record: its report was refused or never arrived. A host
+// that reports to no remote server has nothing to record it in.
+func drillNotRecorded(c *config.CLIConfig, v *runner.Verifier) bool {
+	return canReport(c) && v.NotRecorded() != nil
+}
+
+// sayDrillNotRecorded is a drill that passed on this host whose report the
+// remote server has no record of. The heartbeat says so rather than "passed",
+// since the console has no certificate for it, and nor is one printed here.
+func sayDrillNotRecorded(s *config.SurfaceConfig, st *SurfaceState, how, what string, why error) {
+	st.setDrill(model.DrillStatusBlocked, model.DrillReasonNotRecorded, "the remote server did not record the report: "+why.Error())
+	fmt.Fprintf(os.Stderr, "Warning: Surface %s: Fire Drill passed (%s of %s), and the remote server did not record its report (%v).\n"+
+		"   The console has no certificate for this drill. The next drill reports again.\n", s.ID, how, what, why)
 }
 
 // keptSandboxFor is how long a failed drill's sandbox is kept.

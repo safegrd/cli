@@ -140,6 +140,6 @@ func (v *Verifier) RunRepoWordPressDrill(ctx context.Context, d RepoDrill, priva
 		}
 	}
 	attachReadKeys(report, d.Backend)
-	v.submitReport(ctx, report)
+	v.sendReport(ctx, report)
 	return report, nil
 }

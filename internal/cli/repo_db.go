@@ -1026,7 +1026,7 @@ func verifyRepoDatabase(ctx context.Context, rs *repoSnapshot, privateKey, sandb
 	fmt.Printf("   Duration:        %s\n", time.Duration(report.DurationMs*int64(time.Millisecond)).Round(time.Millisecond))
 	fmt.Printf("   Tables:          %d\n", report.TablesRestored)
 	fmt.Printf("   Rows:            %s\n", formatNumber(report.RowsRestored))
-	fmt.Printf("   Certificate:     %s\n", report.CertificateHash)
+	fmt.Printf("   Certificate:     %s\n", certificate(verifier, report))
 	return nil
 }
 

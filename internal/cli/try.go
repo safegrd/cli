@@ -268,7 +268,10 @@ func trySurface(source string) (config.SurfaceConfig, error) {
 	if resolved == "" {
 		return config.SurfaceConfig{}, fmt.Errorf("%s is empty. Give a database URL (postgres://, mysql://, mongodb://, sqlite:///path) or a directory", source)
 	}
-	isURL := strings.Contains(resolved, "://") || strings.HasPrefix(strings.ToLower(resolved), "sqlite:") || dump.SurfaceTypeOfURL(resolved) != ""
+	// A URL names its scheme, and a key=value connection string has an
+	// "=": anything else is a path. SurfaceTypeOfURL cannot tell, since it
+	// answers postgres for whatever it does not recognize.
+	isURL := strings.Contains(resolved, "://") || strings.HasPrefix(strings.ToLower(resolved), "sqlite:") || strings.Contains(resolved, "=")
 	if !isURL {
 		abs, err := filepath.Abs(resolved)
 		if err != nil {
@@ -422,12 +425,22 @@ func openTrySignupSession(ctx context.Context, serverURL, token string) (*model.
 
 // newTryStatusCmd is `safegrd try status`: where this host's trial stands.
 func newTryStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonOut bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Say whether this host's trial backup is kept, signed up, or gone",
-		Args:  cobra.NoArgs,
+		Long: `Says whether this host's trial backup is kept, signed up, or gone.
+
+--json prints the remote server's answer as one JSON object on stdout, with
+"state" one of "unclaimed" (a trial nobody signed up for), "claimed" or
+"owned", or "none" when this host holds no node token. The installer reads it.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cfg == nil || cfg.ServerToken == "" || cfg.NodeID == "" {
+				if jsonOut {
+					fmt.Println(`{"state":"none"}`)
+					return nil
+				}
 				fmt.Println("No trial on this host. Start one: safegrd try <database-url | directory>")
 				return nil
 			}
@@ -435,10 +448,20 @@ func newTryStatusCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("could not read the trial's state: %w", err)
 			}
+			if jsonOut {
+				out, err := json.Marshal(st)
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(out))
+				return nil
+			}
 			printTryStatus(st)
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Print the trial's state as JSON on stdout")
+	return cmd
 }
 
 func printTryStatus(st *model.TryStatus) {

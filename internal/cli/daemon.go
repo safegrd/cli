@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -2327,6 +2328,23 @@ func daemonServiceSpec(userScope bool) (daemonService, error) {
 		exe = real
 	}
 	configPath := cfgFile
+	c := cfg
+	home, _ := os.UserHomeDir()
+	// Under sudo, HOME is root's on Debian, Ubuntu and RHEL, and the config
+	// is in the home of the person who ran sudo: the one 'safegrd enroll'
+	// wrote, which is where every next step tells them to run this. The
+	// unit runs as root, as it does with --config, so its HOME and its
+	// state stay root's: files root writes stay out of that person's home.
+	if invoker := sudoInvoker(); configPath == "" && invoker != nil {
+		configPath = filepath.Join(invoker.HomeDir, ".safegrd", "config.yaml")
+		if _, err := os.Stat(configPath); err == nil {
+			loaded, err := config.LoadCLIConfig(configPath)
+			if err != nil {
+				return daemonService{}, fmt.Errorf("could not read %s, the config of %s, who ran sudo: %w", configPath, invoker.Username, err)
+			}
+			c = loaded
+		}
+	}
 	if configPath == "" {
 		if configPath, err = config.DefaultConfigFile(); err != nil {
 			return daemonService{}, fmt.Errorf("cannot find the config to run with: %w", err)
@@ -2336,13 +2354,14 @@ func daemonServiceSpec(userScope bool) (daemonService, error) {
 		return daemonService{}, err
 	}
 	if _, err := os.Stat(configPath); err != nil {
-		return daemonService{}, fmt.Errorf("the service would run with %s, which cannot be read (%v); run 'safegrd enroll' or pass --config", configPath, err)
+		return daemonService{}, fmt.Errorf("the service would run with %s, which cannot be read (%v).\n"+
+			"  Enroll this host first (safegrd enroll), or name the config the service runs with:\n"+
+			"    sudo safegrd --config /path/to/config.yaml daemon install", configPath, err)
 	}
-	stateDir, err := filepath.Abs(resolveStateDir("", cfg))
+	stateDir, err := filepath.Abs(resolveStateDir("", c))
 	if err != nil {
 		return daemonService{}, err
 	}
-	home, _ := os.UserHomeDir()
 	svc := daemonService{exe: exe, configPath: configPath, stateDir: stateDir, home: home, writable: []string{stateDir}}
 	// Installed by install.sh: the service runs whatever release `current`
 	// points at, and may move it, which is how the console updates the host.
@@ -2359,13 +2378,30 @@ func daemonServiceSpec(userScope bool) (daemonService, error) {
 			}
 		}
 	}
-	addLocal(cfg.Storage)
-	for _, s := range cfg.Surfaces {
+	addLocal(c.Storage)
+	for _, s := range c.Surfaces {
 		if s.Storage != nil {
 			addLocal(*s.Storage)
 		}
 	}
 	return svc, nil
+}
+
+// sudoInvoker is the account that ran sudo, when this runs as root under
+// sudo for someone other than root, or nil.
+func sudoInvoker() *user.User {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	name := os.Getenv("SUDO_USER")
+	if name == "" || name == "root" {
+		return nil
+	}
+	u, err := user.Lookup(name)
+	if err != nil || u.HomeDir == "" {
+		return nil
+	}
+	return u
 }
 
 func (s daemonService) args() []string {

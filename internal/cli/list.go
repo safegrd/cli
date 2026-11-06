@@ -37,6 +37,13 @@ other line to stderr, so the output can be piped to jq.`,
 				return fmt.Errorf("--limit is how many of the newest snapshots to show: 1 or more, or --all for every one")
 			}
 			listLimitSet = cmd.Flags().Changed("limit")
+			// An export is read with no setup at all, on a machine rebuilding
+			// a lost host. Anything else would list the defaults' directory.
+			if listFromDir == "" {
+				if err := noSetupHere(); err != nil {
+					return err
+				}
+			}
 			// The bucket is listed once for the snapshots, the ones behind
 			// a delete marker and the node of each.
 			ctx := storage.WithListingMemo(cmd.Context())
@@ -189,7 +196,7 @@ other line to stderr, so the output can be piped to jq.`,
 	}
 	cmd.Flags().StringVar(&listFromBucket, "from-bucket", "", "List a copy (copies: name, or the name of a bucket the project writes to beside its own) instead of this host's storage")
 	cmd.Flags().StringVar(&listFromDir, "from", "", "List an export: the directory 'safegrd export --to-dir' wrote, read without the remote server or this host's storage")
-	cmd.Flags().StringVar(&listProject, "project", "", "Only the snapshots of this project (its id, as 'safegrd projects' lists it), as the remote server recorded them")
+	cmd.Flags().StringVar(&listProject, "project", "", "Only the snapshots of this project (its id, as 'safegrd project list' shows it), as the remote server recorded them")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Print the snapshots as a JSON array on stdout")
 	cmd.Flags().IntVar(&listLimit, "limit", 100, "Show the newest N snapshots. With --json only when given: a script reads every one")
 	cmd.Flags().BoolVar(&listAll, "all", false, "Show every snapshot")

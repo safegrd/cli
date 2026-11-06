@@ -244,6 +244,10 @@ func runWatchDrill(ctx context.Context, c *config.CLIConfig, d pendingDrill, sav
 		st.DrillFailures++
 		st.setDrill(model.DrillStatusFailed, failedDrillReason(report), report.ErrorMessage)
 		fmt.Fprintf(os.Stderr, "Error: Surface %s: Fire Drill FAILED for %s: %s\n", s.ID, meta.External.URI, report.ErrorMessage)
+	case drillNotRecorded(c, verifier):
+		st.DrillFailures = 0
+		st.LastDrillSnapshotID = meta.SnapshotID
+		sayDrillNotRecorded(s, st, how, meta.External.URI, verifier.NotRecorded())
 	default:
 		st.DrillFailures = 0
 		st.setDrill(model.DrillStatusPassed, "", "")
@@ -471,7 +475,7 @@ func printExternalDrill(verifier *runner.Verifier, meta *model.SnapshotMetadata,
 	}
 	containers, items := watch.CountWords(meta.SurfaceType)
 	fmt.Printf("\nFire Drill Passed\n   Made by:         %s\n   Read from:       %s\n   %-16s %d\n   %-16s %d\n   Certificate:     %s\n",
-		meta.External.MadeBy(), meta.External.URI, strings.ToUpper(containers[:1])+containers[1:]+":", report.TablesRestored, strings.ToUpper(items[:1])+items[1:]+":", report.RowsRestored, report.CertificateHash)
+		meta.External.MadeBy(), meta.External.URI, strings.ToUpper(containers[:1])+containers[1:]+":", report.TablesRestored, strings.ToUpper(items[:1])+items[1:]+":", report.RowsRestored, certificate(verifier, report))
 	fmt.Println("   Not proven:      that the dump holds the whole database; SafeGrd never read the database it came from.")
 	return nil
 }

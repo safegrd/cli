@@ -78,126 +78,7 @@ Tokens in the console: --token env:SAFEGRD_TOKEN (or file:/path, or the token it
 			}
 
 			// Mode 2: Interactive Browser Device Flow
-			fmt.Printf("Signing in to %s\n", serverURL)
-
-			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
-			defer cancel()
-
-			req, err := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/auth/cli/session", nil)
-			if err != nil {
-				return err
-			}
-			// The approving page shows this, so the person can tell their own
-			// sign-in from one someone else started.
-			req.Header.Set("User-Agent", UserAgent())
-			client := &http.Client{Timeout: 5 * time.Second}
-			resp, err := client.Do(req)
-			if err != nil {
-				return fmt.Errorf("could not reach %s: %w", serverURL, err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusCreated {
-				return fmt.Errorf("%s refused to start a sign-in (HTTP %d)", serverURL, resp.StatusCode)
-			}
-
-			var session model.CLISession
-			if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
-				return fmt.Errorf("could not read the sign-in session from %s: %w", serverURL, err)
-			}
-
-			if session.DeviceCode == "" {
-				return fmt.Errorf("%s did not answer a device code: it is older than this CLI. Sign in with --token instead", serverURL)
-			}
-			// The URL names the sign-in, and carries the code in its fragment,
-			// which a browser never sends to a server: the page shows it to be
-			// checked against this terminal. The token is collected with the
-			// device code, which never leaves this process, so whoever sees the
-			// URL cannot collect the token.
-			authURL := fmt.Sprintf("%s/auth/cli?session=%s#code=%s", serverURL, session.SessionID, url.QueryEscape(session.UserCode))
-
-			remote := isRemoteSession()
-
-			fmt.Printf("\nCode: %s\n\n", ansi("1;36", session.UserCode))
-			if remote {
-				// Over SSH or PuTTY the browser is on the operator's own
-				// machine, not this one, so say where to open it.
-				fmt.Printf("Open this URL in a browser on any device, such as the machine you are\n")
-				fmt.Printf("connecting from, and check it shows the same code:\n\n  %s\n\n", ansi("4;34", authURL))
-			} else {
-				fmt.Printf("Open this URL in your browser and check it shows the same code:\n\n  %s\n\n", ansi("4;34", authURL))
-			}
-
-			// Never launch a browser on a remote host: xdg-open there either
-			// fails or starts a text browser such as w3m inside the SSH
-			// session, which takes over the terminal the code is printed in.
-			if !noBrowser && !remote {
-				if err := openBrowser(authURL); err != nil {
-					fmt.Fprintf(os.Stderr, "Could not open a browser here (%v). Open the URL above by hand.\n\n", err)
-				}
-			}
-
-			fmt.Print("Waiting for you to approve the sign-in in the browser")
-
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-ctx.Done():
-					fmt.Println()
-					if cmd.Context().Err() != nil {
-						return cmd.Context().Err()
-					}
-					return fmt.Errorf("the sign-in was not approved within 5 minutes. Run 'safegrd login' again")
-				case <-ticker.C:
-					fmt.Print(".")
-					body, _ := json.Marshal(model.CLISessionPoll{SessionID: session.SessionID, DeviceCode: session.DeviceCode})
-					pollReq, _ := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/auth/cli/session/poll", bytes.NewReader(body))
-					pollReq.Header.Set("Content-Type", "application/json")
-					pollReq.Header.Set("User-Agent", UserAgent())
-					pollResp, err := client.Do(pollReq)
-					if err != nil {
-						continue
-					}
-
-					var pollSession model.CLISession
-					decodeErr := json.NewDecoder(pollResp.Body).Decode(&pollSession)
-					pollResp.Body.Close()
-					if pollResp.StatusCode == http.StatusNotFound {
-						fmt.Println()
-						return fmt.Errorf("%s no longer knows this sign-in. Run 'safegrd login' again", serverURL)
-					}
-					if pollResp.StatusCode != http.StatusOK || decodeErr != nil {
-						continue // a busy or restarting server; the next tick asks again
-					}
-					if pollSession.Status == model.CLISessionStatusExpired {
-						fmt.Println()
-						return fmt.Errorf("the sign-in expired before it was approved. Run 'safegrd login' again")
-					}
-
-					if pollSession.Status == model.CLISessionStatusAuthorized && pollSession.Token != "" {
-						fmt.Println("\n\nSigned in.")
-
-						cfg.ServerURL = serverURL
-						cfg.ServerToken = pollSession.Token
-						leaveNodeToken(cfg, standing, trial)
-
-						targetConfig, err := saveConfig()
-						if err != nil {
-							return err
-						}
-
-						fmt.Printf("   User:   %s\n", pollSession.UserEmail)
-						fmt.Printf("   Token:  %s\n", maskToken(pollSession.Token))
-						if pollSession.TokenExpiresAt != nil {
-							fmt.Printf("   Expires: %s. Run 'safegrd login' again after that.\n", pollSession.TokenExpiresAt.Local().Format("2006-01-02"))
-						}
-						fmt.Printf("Saved to %s\n", targetConfig)
-						return nil
-					}
-				}
-			}
+			return loginInBrowser(cmd.Context(), serverURL, noBrowser, standing, trial)
 		},
 	}
 
@@ -205,6 +86,138 @@ Tokens in the console: --token env:SAFEGRD_TOKEN (or file:/path, or the token it
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Do not attempt to open browser automatically")
 
 	return cmd
+}
+
+// loginInBrowser is the browser sign-in: it prints a URL and a code, waits
+// for the person to approve it, and saves the token it gets to the config.
+// standing and trial are what the remote server said of the node token the
+// config holds, which the sign-in replaces. enroll runs it too, when it finds
+// no credential and a person at the terminal.
+func loginInBrowser(parent context.Context, serverURL string, noBrowser bool, standing tokenStanding, trial *model.TryStatus) error {
+	fmt.Printf("Signing in to %s\n", serverURL)
+
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/auth/cli/session", nil)
+	if err != nil {
+		return err
+	}
+	// The approving page shows this, so the person can tell their own
+	// sign-in from one someone else started.
+	req.Header.Set("User-Agent", UserAgent())
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return serverFailure(fmt.Errorf("could not reach %s: %w", serverURL, err))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated {
+		err := fmt.Errorf("%s refused to start a sign-in (HTTP %d)", serverURL, resp.StatusCode)
+		if resp.StatusCode >= 500 {
+			return serverFailure(err)
+		}
+		return err
+	}
+
+	var session model.CLISession
+	if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
+		return fmt.Errorf("could not read the sign-in session from %s: %w", serverURL, err)
+	}
+
+	if session.DeviceCode == "" {
+		return fmt.Errorf("%s did not answer a device code: it is older than this CLI. Sign in with --token instead", serverURL)
+	}
+	// The URL names the sign-in, and carries the code in its fragment,
+	// which a browser never sends to a server: the page shows it to be
+	// checked against this terminal. The token is collected with the
+	// device code, which never leaves this process, so whoever sees the
+	// URL cannot collect the token.
+	authURL := fmt.Sprintf("%s/auth/cli?session=%s#code=%s", serverURL, session.SessionID, url.QueryEscape(session.UserCode))
+
+	remote := isRemoteSession()
+
+	fmt.Printf("\nCode: %s\n\n", ansi("1;36", session.UserCode))
+	if remote {
+		// Over SSH or PuTTY the browser is on the operator's own
+		// machine, not this one, so say where to open it.
+		fmt.Printf("Open this URL in a browser on any device, such as the machine you are\n")
+		fmt.Printf("connecting from, and check it shows the same code:\n\n  %s\n\n", ansi("4;34", authURL))
+	} else {
+		fmt.Printf("Open this URL in your browser and check it shows the same code:\n\n  %s\n\n", ansi("4;34", authURL))
+	}
+
+	// Never launch a browser on a remote host: xdg-open there either
+	// fails or starts a text browser such as w3m inside the SSH
+	// session, which takes over the terminal the code is printed in.
+	if !noBrowser && !remote {
+		if err := openBrowser(authURL); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not open a browser here (%v). Open the URL above by hand.\n\n", err)
+		}
+	}
+
+	fmt.Print("Waiting for you to approve the sign-in in the browser")
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Println()
+			if parent.Err() != nil {
+				return parent.Err()
+			}
+			return fmt.Errorf("the sign-in was not approved within 5 minutes. Run 'safegrd login' again")
+		case <-ticker.C:
+			fmt.Print(".")
+			body, _ := json.Marshal(model.CLISessionPoll{SessionID: session.SessionID, DeviceCode: session.DeviceCode})
+			pollReq, _ := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/auth/cli/session/poll", bytes.NewReader(body))
+			pollReq.Header.Set("Content-Type", "application/json")
+			pollReq.Header.Set("User-Agent", UserAgent())
+			pollResp, err := client.Do(pollReq)
+			if err != nil {
+				continue
+			}
+
+			var pollSession model.CLISession
+			decodeErr := json.NewDecoder(pollResp.Body).Decode(&pollSession)
+			pollResp.Body.Close()
+			if pollResp.StatusCode == http.StatusNotFound {
+				fmt.Println()
+				return fmt.Errorf("%s no longer knows this sign-in. Run 'safegrd login' again", serverURL)
+			}
+			if pollResp.StatusCode != http.StatusOK || decodeErr != nil {
+				continue // a busy or restarting server; the next tick asks again
+			}
+			if pollSession.Status == model.CLISessionStatusExpired {
+				fmt.Println()
+				return fmt.Errorf("the sign-in expired before it was approved. Run 'safegrd login' again")
+			}
+
+			if pollSession.Status == model.CLISessionStatusAuthorized && pollSession.Token != "" {
+				fmt.Println("\n\nSigned in.")
+
+				cfg.ServerURL = serverURL
+				cfg.ServerToken = pollSession.Token
+				leaveNodeToken(cfg, standing, trial)
+
+				targetConfig, err := saveConfig()
+				if err != nil {
+					return err
+				}
+
+				fmt.Printf("   User:   %s\n", pollSession.UserEmail)
+				fmt.Printf("   Token:  %s\n", maskToken(pollSession.Token))
+				if pollSession.TokenExpiresAt != nil {
+					fmt.Printf("   Expires: %s. Run 'safegrd login' again after that.\n", pollSession.TokenExpiresAt.Local().Format("2006-01-02"))
+				}
+				fmt.Printf("Saved to %s\n", targetConfig)
+				return nil
+			}
+		}
+	}
 }
 
 // tokenStanding is what the remote server says of the node token a config
@@ -278,10 +291,13 @@ func fetchProfile(serverURL, token string) (string, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", serverFailure(fmt.Errorf("could not reach %s: %w", serverURL, err))
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 500 {
+		return "", serverFailure(fmt.Errorf("%s answered HTTP %d", serverURL, resp.StatusCode))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("invalid token (HTTP %d)", resp.StatusCode)
 	}

@@ -234,8 +234,11 @@ func executeRestore(ctx context.Context, f *restoreFlags) error {
 		targetURL = resolvedTarget
 	}
 
-	// Load private key
+	// Load private key. keyFile and keyErr are the key file that could not
+	// be read, for the refusal if nothing else gives one.
 	resolvedKey := privKey
+	var keyFile string
+	var keyErr error
 	if f.key != "" {
 		resolvedKey = f.key
 	} else if resolvedKey != "" {
@@ -254,9 +257,8 @@ func executeRestore(ctx context.Context, f *restoreFlags) error {
 			path = cfg.Encryption.KeyPath
 		}
 		if path != "" {
-			loaded, err := crypto.LoadPrivateKey(path)
-			if err == nil {
-				resolvedKey = loaded
+			if resolvedKey, keyErr = crypto.LoadPrivateKey(path); keyErr != nil {
+				keyFile = path
 			}
 		}
 	}
@@ -268,7 +270,7 @@ func executeRestore(ctx context.Context, f *restoreFlags) error {
 	resolvedKey = withManagedIdentity(ctx, cfg, resolvedKey, heldKeyQuery{snapshotID: snapshotID}, true)
 
 	if resolvedKey == "" {
-		return fmt.Errorf("decryption key required: specify --private-key or configure ~/.safegrd/keys/daemon.key")
+		return noKeyError("restore", keyFile, keyErr)
 	}
 
 	var storageProvider storage.StorageProvider

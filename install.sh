@@ -580,6 +580,14 @@ already_enrolled() {
   [ -f "${HOME}/.safegrd/config.yaml" ] && grep -q '^[[:space:]]*token:[[:space:]]*sg_tok_' "${HOME}/.safegrd/config.yaml" 2>/dev/null
 }
 
+# `safegrd try` writes a node token too, for a trial nobody signed up for.
+# Only the remote server can tell the two apart. A trial host goes on to log
+# in and enroll, which leaves the trial; a server that cannot be asked, or a
+# release that cannot ask, leaves the host as enrolled.
+holds_trial() {
+  "$SAFEGRD_BIN" try status --json </dev/null 2>/dev/null | grep -q '"state":"unclaimed"'
+}
+
 # daemon_installed says whether `safegrd daemon install` has put a service on
 # this host, system-wide or for this user.
 daemon_installed() {
@@ -620,7 +628,17 @@ fi
 
 # A host that is already enrolled keeps its key and its node: re-running the
 # installer is how people upgrade, and it must not re-register anything.
-if [ -z "${SAFEGRD_NO_SETUP:-}" ] && already_enrolled; then
+if [ -z "${SAFEGRD_NO_SETUP:-}" ] && already_enrolled && holds_trial; then
+  printf "   This host holds a trial from 'safegrd try'. Enrolling it leaves the trial.\n"
+elif [ -z "${SAFEGRD_NO_SETUP:-}" ] && already_enrolled && [ -n "${SAFEGRD_CLAIM:-}" ]; then
+  # A claim code is made for a new host, so it names no host to add its
+  # surfaces to, and `safegrd claim` here would find nothing.
+  printf "\n"
+  log_error "This host is already enrolled (${HOME}/.safegrd/config.yaml), and the claim code is for a new host, so it was not used."
+  printf "   To protect more on this host, use Add surface on its row under Hosts in the console,\n" >&2
+  printf "   then run here: ${CYAN}safegrd claim${RESET}\n\n" >&2
+  exit 1
+elif [ -z "${SAFEGRD_NO_SETUP:-}" ] && already_enrolled; then
   printf "   This host is already enrolled (%s).\n" "${HOME}/.safegrd/config.yaml"
   printf "   To add the surfaces named for it in the console: ${CYAN}safegrd claim${RESET}\n"
   printf "   Check it with: ${CYAN}safegrd doctor${RESET}\n"

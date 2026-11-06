@@ -60,6 +60,10 @@ const (
 	DrillReasonRestoreFailed    DrillReason = "restore_failed"
 	DrillReasonAssertionsFailed DrillReason = "assertions_failed"
 
+	// With DrillStatusBlocked: the drill passed on the host, and the remote
+	// server did not record its report, so it has no certificate for it.
+	DrillReasonNotRecorded DrillReason = "not_recorded"
+
 	// DrillReasonOther is a reason this version does not name.
 	DrillReasonOther DrillReason = "other"
 )
@@ -72,13 +76,14 @@ var drillReasonWords = map[DrillReason]string{
 	DrillReasonMissingExtensions:    "Drilled in memory: this host's PostgreSQL server lacks extensions the snapshot uses.",
 	DrillReasonSandboxNoDisk:        "Drilled in memory: not enough disk on this host to restore into a sandbox.",
 	DrillReasonSandboxStartFailed:   "Drilled in memory: a sandbox on this host did not start.",
-	DrillReasonNoKey:                "Fire Drill not run: this host does not hold the private key. Run safegrd verify where the key is.",
+	DrillReasonNoKey:                "Fire Drill not run: this host does not hold the private key. Run safegrd verify --snapshot <id> where the key is.",
 	DrillReasonNoDisk:               "Fire Drill not run: not enough disk on this host to restore the snapshot. The backups are not affected.",
 	DrillReasonStorage:              "Fire Drill failed: the host could not open the storage the backups are in.",
 	DrillReasonSandboxRefused:       "Fire Drill not run: drill.sandbox_url could not be checked, or names the database being backed up.",
 	DrillReasonInterrupted:          "Fire Drill failed: the daemon stopped during the drill.",
 	DrillReasonRestoreFailed:        "Fire Drill failed: the snapshot did not restore.",
 	DrillReasonAssertionsFailed:     "Fire Drill failed: the restored data does not match the snapshot's manifest.",
+	DrillReasonNotRecorded:          "Fire Drill passed on the host. Its report did not reach the server.",
 	DrillReasonOther:                "Fire Drill did not complete.",
 }
 
