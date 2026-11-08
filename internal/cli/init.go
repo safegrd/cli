@@ -167,8 +167,9 @@ they are, so it can run after 'safegrd enroll'.`,
 			// key the operator meant this host to use. --force means
 			// "start over", and replaces it.
 			keyPath := filepath.Join(configDir, "keys", "daemon.key")
+			noConfig := !fileExists(filepath.Join(configDir, "config.yaml"))
 			var kp *crypto.KeyPair
-			if existing, loadErr := crypto.LoadPrivateKey(keyPath); !initForce && loadErr == nil {
+			if existing, loadErr := crypto.LoadPrivateKey(keyPath); !initForce && noConfig && loadErr == nil {
 				recipient, err := recipientFor(existing)
 				if err != nil {
 					return fmt.Errorf("the age identity at %s could not be read: %w. Nothing was written", keyPath, err)
@@ -176,7 +177,7 @@ they are, so it can run after 'safegrd enroll'.`,
 				kp = &crypto.KeyPair{PublicKey: recipient, PrivateKey: existing}
 				fmt.Printf("Kept the age identity already at %s\n", keyPath)
 				fmt.Printf("   Public key:  %s\n", kp.PublicKey)
-			} else if !initForce && fileExists(keyPath) {
+			} else if !initForce && noConfig && fileExists(keyPath) {
 				return fmt.Errorf("%s is there and could not be read as an age identity: %w. "+
 					"Move it aside or fix it, then run init again. Nothing was written", keyPath, loadErr)
 			} else {
