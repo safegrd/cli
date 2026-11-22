@@ -268,24 +268,26 @@ func trySurface(source string) (config.SurfaceConfig, error) {
 	if resolved == "" {
 		return config.SurfaceConfig{}, fmt.Errorf("%s is empty. Give a database URL (postgres://, mysql://, mongodb://, sqlite:///path) or a directory", source)
 	}
-	// A URL names its scheme, and a key=value connection string has an
-	// "=": anything else is a path. SurfaceTypeOfURL cannot tell, since it
-	// answers postgres for whatever it does not recognize.
-	isURL := strings.Contains(resolved, "://") || strings.HasPrefix(strings.ToLower(resolved), "sqlite:") || strings.Contains(resolved, "=")
-	if !isURL {
+	// A URL names its scheme; anything else is checked as an existing
+	// directory first, then as a key=value connection string.
+	// SurfaceTypeOfURL cannot tell, since it answers postgres for whatever
+	// it does not recognize.
+	hasScheme := strings.Contains(resolved, "://") || strings.HasPrefix(strings.ToLower(resolved), "sqlite:")
+	if !hasScheme {
 		abs, err := filepath.Abs(resolved)
 		if err != nil {
 			return config.SurfaceConfig{}, err
 		}
-		st, err := os.Stat(abs)
-		if err != nil || !st.IsDir() {
+		if st, statErr := os.Stat(abs); statErr == nil && st.IsDir() {
+			id := surfaceIDCleaner.ReplaceAllString(strings.ToLower(filepath.Base(abs)), "-")
+			if id == "" || id == "-" {
+				id = "files"
+			}
+			return config.SurfaceConfig{ID: id, Type: string(model.SurfaceTypeFiles), Name: id, Roots: []string{abs}}, nil
+		}
+		if !strings.Contains(resolved, "=") {
 			return config.SurfaceConfig{}, fmt.Errorf("%s is neither a database URL nor a directory. Give postgres://, mysql://, mariadb://, mongodb:// or sqlite:///path, or a directory to back up", source)
 		}
-		id := surfaceIDCleaner.ReplaceAllString(strings.ToLower(filepath.Base(abs)), "-")
-		if id == "" || id == "-" {
-			id = "files"
-		}
-		return config.SurfaceConfig{ID: id, Type: string(model.SurfaceTypeFiles), Name: id, Roots: []string{abs}}, nil
 	}
 	s, err := databaseSurface(source, false)
 	if err != nil {

@@ -74,7 +74,11 @@ func fetchClaim(serverURL, credential, code string) (*claimPreview, error) {
 		if body.Error == "" {
 			body.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return nil, fmt.Errorf("the claim was refused: %s", body.Error)
+		err := fmt.Errorf("the claim was refused: %s", body.Error)
+		if resp.StatusCode >= 500 {
+			return nil, serverFailure(err)
+		}
+		return nil, err
 	}
 	var pv claimPreview
 	if err := json.NewDecoder(resp.Body).Decode(&pv); err != nil {

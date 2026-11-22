@@ -134,6 +134,7 @@ func runValidationChecks(path string, c *config.CLIConfig) []CheckResult {
 			Name:    "Config File",
 			Status:  "WARN",
 			Message: fmt.Sprintf("config file not found at %s, using defaults/environment", resolvedPath),
+			Fix:     noSetupFix,
 		})
 	}
 
@@ -240,7 +241,8 @@ func runValidationChecks(path string, c *config.CLIConfig) []CheckResult {
 		results = append(results, CheckResult{
 			Name:    "Storage Configuration",
 			Status:  "WARN",
-			Message: "no storage configured. Run 'safegrd init', or 'safegrd enroll' to use the project's storage",
+			Message: "no storage configured",
+			Fix:     "run 'safegrd init', or 'safegrd enroll' to use the project's storage",
 		})
 	} else {
 		results = append(results, CheckResult{
@@ -493,14 +495,14 @@ func runDoctorChecks(path string, c *config.CLIConfig) []CheckResult {
 				status = "WARN"
 			}
 			msg := fmt.Sprintf("%s of %s locked in SafeGrd hosted storage (compliance mode)",
-				formatBytes(l.UsedBytes), formatBytes(l.QuotaBytes))
+				formatStorageBytes(l.UsedBytes), formatStorageBytes(l.QuotaBytes))
 			if l.LockDays > 0 {
 				first := "day"
 				if l.LockDays > 1 {
 					first = fmt.Sprintf("%d days", l.LockDays)
 				}
 				msg = fmt.Sprintf("%s of %s held in SafeGrd hosted storage; each backup is locked (compliance mode) for its first %s",
-					formatBytes(l.UsedBytes), formatBytes(l.QuotaBytes), first)
+					formatStorageBytes(l.UsedBytes), formatStorageBytes(l.QuotaBytes), first)
 			}
 			results = append(results, CheckResult{Name: "Hosted Storage", Status: status, Message: msg})
 		}

@@ -98,7 +98,7 @@ func allLoopback(hosts []string) bool {
 		}
 		h = strings.Trim(h, "[]")
 		switch {
-		case h == "", strings.HasPrefix(h, "/"), strings.EqualFold(h, "localhost"):
+		case h == "", strings.HasPrefix(h, "/"), isLocalhostName(h):
 			continue
 		}
 		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {

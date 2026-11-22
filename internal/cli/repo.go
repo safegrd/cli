@@ -221,14 +221,21 @@ func onceThisMonth(e format.Epoch) string {
 }
 
 func shortDuration(d time.Duration) string {
-	switch {
-	case d < time.Second:
-		return d.Round(time.Millisecond).String()
-	case d < time.Minute:
-		return d.Round(time.Second).String()
-	default:
-		return strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if d < 0 {
+		d = 0
 	}
+	ms := d.Milliseconds()
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	tenths := (ms + 50) / 100
+	if tenths < 600 {
+		return fmt.Sprintf("%.1fs", float64(tenths)/10.0)
+	}
+	secs := (ms + 500) / 1000
+	min := secs / 60
+	rem := secs % 60
+	return fmt.Sprintf("%dm %ds", min, rem)
 }
 
 func pluralWord(n int64, one, many string) string {
@@ -333,7 +340,7 @@ func runRepoBackup(ctx context.Context, p repoParams) (*model.SnapshotMetadata, 
 		fmt.Fprintf(out, "%s Left out %s %s matching the exclusions given (%s).\n", label, formatNumber(res.Excluded),
 			pluralWord(res.Excluded, "entry", "entries"), strings.Join(p.Excludes, ", "))
 	}
-	took := shortDuration(time.Since(started))
+	took := shortDuration(time.Duration(meta.DurationMs) * time.Millisecond)
 	if res.Class == format.ClassOpening {
 		fmt.Fprintf(out, "%s %s files, %s read, %s stored in %d %s, %s.\n", label, formatNumber(snap.Stats.Files),
 			formatBytes(res.ReadBytes), formatBytes(res.WrittenBytes), snap.Stats.NewPacks, pluralWord(snap.Stats.NewPacks, "pack", "packs"), took)
@@ -814,12 +821,13 @@ func restoreRepoSnapshot(ctx context.Context, rs *repoSnapshot, privateKey, targ
 	case base != "":
 		fmt.Printf("   Restored the contents of %s into %s.\n", snap.Roots[0], targetDir)
 	}
+	elapsed := noteRestoreElapsed(ctx, started)
 	if len(res.Damaged) > 0 {
 		fmt.Printf("Restored %s %s (%s) from %s in %s. Each matched its SHA-256.\n", formatNumber(res.Files),
-			pluralWord(res.Files, "file", "files"), formatBytes(res.Bytes), snapshotID, shortDuration(time.Since(started)))
+			pluralWord(res.Files, "file", "files"), formatBytes(res.Bytes), snapshotID, shortDuration(elapsed))
 	} else {
 		fmt.Printf("Restored %s %s (%s) from %s in %s. Every file matched its SHA-256.\n", formatNumber(res.Files),
-			pluralWord(res.Files, "file", "files"), formatBytes(res.Bytes), snapshotID, shortDuration(time.Since(started)))
+			pluralWord(res.Files, "file", "files"), formatBytes(res.Bytes), snapshotID, shortDuration(elapsed))
 	}
 	if res.Symlinks > 0 || res.Dirs > 0 {
 		fmt.Printf("   Also %d %s and %d %s.\n", res.Dirs, pluralWord(res.Dirs, "directory", "directories"), res.Symlinks, pluralWord(res.Symlinks, "symlink", "symlinks"))

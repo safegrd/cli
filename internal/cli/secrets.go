@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -50,12 +51,59 @@ func resolveSecret(flagName, val string, isFlag bool) (string, error) {
 		return strings.TrimSpace(string(data)), nil
 	}
 
-	// A SQLite URL is a file path and carries no secret: the docs' own
-	// `backup --database-url sqlite:///…` warned on every run.
-	if isFlag && !strings.HasPrefix(strings.ToLower(val), "sqlite:") {
+	// Warn on raw secrets passed on the command line. Connection and target
+	// flags (--database-url, --target, --sandbox-target, --target-url) often
+	// carry no secret at all (a local directory, sqlite:///..., or
+	// postgres://localhost/db with peer/trust auth): warn only when the value
+	// actually contains a password.
+	if isFlag && flagValueNeedsSecretWarning(flagName, val) {
 		fmt.Fprintf(os.Stderr, "Warning: the value of --%s is visible in `ps` and shell history. Pass env:VAR or file:/path instead.\n", flagName)
 	}
 	return val, nil
+}
+
+// flagValueNeedsSecretWarning reports whether a raw command-line flag value
+// carries a secret worth warning about. Pure secret flags (--token,
+// --private-key, --s3-secret-key, etc.) always warn; connection/target flags
+// warn only when the value actually carries a password.
+func flagValueNeedsSecretWarning(flagName, val string) bool {
+	switch flagName {
+	case "database-url", "target", "sandbox-target", "target-url":
+		return valueCarriesPassword(val)
+	}
+	return !strings.HasPrefix(strings.ToLower(val), "sqlite:")
+}
+
+// valueCarriesPassword reports whether a connection string or target carries a
+// password (in URL userinfo, a MySQL DSN, or a key=value DSN).
+func valueCarriesPassword(val string) bool {
+	s := strings.TrimSpace(val)
+	if s == "" || strings.HasPrefix(strings.ToLower(s), "sqlite:") {
+		return false
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err == nil && u.User != nil {
+			pw, has := u.User.Password()
+			return has && pw != ""
+		}
+		return false
+	}
+	// MySQL go-sql-driver DSN: user:password@tcp(host:port)/db
+	if at := strings.Index(s, "@"); at > 0 && (strings.Contains(s[at:], "@tcp(") || strings.Contains(s[at:], "@unix(")) {
+		creds := s[:at]
+		if colon := strings.Index(creds, ":"); colon >= 0 && colon < len(creds)-1 {
+			return true
+		}
+	}
+	// Key=value DSN (e.g. libpq): host=localhost user=app password=secret
+	for _, field := range strings.Fields(s) {
+		k, v, ok := strings.Cut(field, "=")
+		if ok && strings.EqualFold(k, "password") && strings.Trim(v, `"'`) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // credentialCommandTimeout bounds a secret manager that hangs, which under a

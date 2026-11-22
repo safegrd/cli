@@ -73,10 +73,13 @@ func restoreStorage(ctx context.Context, f *restoreFlags) (config.StorageConfig,
 }
 
 // restoreTally is what a restore wrote, as it prints it: tables and rows,
-// directories and files, folders and messages.
+// directories and files, folders and messages, plus the restore duration so
+// the CLI line and the reported figure measure the same span.
 type restoreTally struct {
 	containers int
 	items      int64
+	started    time.Time
+	durationMs int64
 }
 
 type restoreTallyKey struct{}
@@ -91,6 +94,17 @@ func noteRestored(ctx context.Context, containers int, items int64) {
 	if t, ok := ctx.Value(restoreTallyKey{}).(*restoreTally); ok {
 		t.containers, t.items = containers, items
 	}
+}
+
+// noteRestoreElapsed returns the restore's elapsed time and records it on any
+// active restore tally so the CLI output and the server report agree.
+func noteRestoreElapsed(ctx context.Context, fallbackStart time.Time) time.Duration {
+	if t, ok := ctx.Value(restoreTallyKey{}).(*restoreTally); ok && !t.started.IsZero() {
+		elapsed := time.Since(t.started)
+		t.durationMs = elapsed.Milliseconds()
+		return elapsed
+	}
+	return time.Since(fallbackStart)
 }
 
 // runRestoreRequest is `safegrd restore --request <id>`: a restore asked for
@@ -184,13 +198,19 @@ func (q requestedRestore) run(ctx context.Context, c *config.CLIConfig) error {
 		}
 		f.key, f.keyPath, f.surface = q.key, q.keyPath, q.surface
 		tctx, tally := withRestoreTally(ctx)
+		tally.started = started
 		err = executeRestore(tctx, f)
 		report.Containers, report.Items = tally.containers, tally.items
+		if tally.durationMs > 0 {
+			report.DurationMs = tally.durationMs
+		}
 		return err
 	}()
 
 	report.CompletedAt = time.Now().UTC()
-	report.DurationMs = report.CompletedAt.Sub(started).Milliseconds()
+	if report.DurationMs == 0 {
+		report.DurationMs = report.CompletedAt.Sub(started).Milliseconds()
+	}
 	report.State = model.RestoreCompleted
 	if restoreErr != nil {
 		report.State = model.RestoreFailed

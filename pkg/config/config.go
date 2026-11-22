@@ -352,10 +352,10 @@ type SurfaceConfig struct {
 	// Files fields
 	Roots    []string `yaml:"roots,omitempty" json:"roots,omitempty"`
 	Excludes []string `yaml:"excludes,omitempty" json:"excludes,omitempty"`
-	// Format is how a files, PostgreSQL or SQLite surface is stored: "tar",
-	// one archive per backup, or "repo", an incremental repository where
-	// each run uploads only what changed. Unset is repo for files and a
-	// PostgreSQL or SQLite database, and tar for MySQL and MongoDB.
+	// Format is how a files or database surface is stored: "tar", one archive
+	// per backup, or "repo", an incremental repository where each run uploads
+	// only what changed. Unset is repo for files and every database
+	// (PostgreSQL, SQLite, MySQL, MongoDB), and tar for a bucket source.
 	Format string `yaml:"format,omitempty" json:"format,omitempty"`
 	// ChangeLog lets a PostgreSQL repo surface skip reading tables nothing
 	// wrote since its last run. It installs a trigger on each table and a
@@ -721,7 +721,11 @@ func readPrivateKeyFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not read the private key file %s: %w", path, err)
 	}
-	return crypto.IdentityInFile(data), nil
+	key := crypto.IdentityInFile(data)
+	if !strings.HasPrefix(key, "AGE-SECRET-KEY-1") {
+		return "", nil
+	}
+	return key, nil
 }
 
 // DefaultServerURL points to the production SafeGrd remote server.

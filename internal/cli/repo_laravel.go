@@ -275,7 +275,7 @@ func runRepoLaravelBackup(ctx context.Context, p repoLaravelParams) (*model.Snap
 		orUnknown(stats.LaravelVersion), connection, meta.TotalTables, pluralWord(int64(meta.TotalTables), "table", "tables"),
 		formatNumber(meta.TotalRows), formatNumber(meta.Laravel.TotalFiles), pluralWord(meta.Laravel.TotalFiles, "file", "files"),
 		formatBytes(res.ReadBytes), formatBytes(res.WrittenBytes), res.Snapshot.Stats.NewPacks,
-		pluralWord(res.Snapshot.Stats.NewPacks, "pack", "packs"), shortDuration(time.Since(started)))
+		pluralWord(res.Snapshot.Stats.NewPacks, "pack", "packs"), shortDuration(time.Duration(meta.DurationMs)*time.Millisecond))
 	printRepoKept(out, label, res, repoLocked(p.StorageCfg))
 	noteRunCopies(multi, p.Copies, meta)
 	return meta, res, nil
@@ -425,7 +425,7 @@ func restoreRepoLaravel(ctx context.Context, rs *repoSnapshot, privateKey, targe
 	}
 	fmt.Printf("Restored the files: %s %s, %s, into %s.\n", formatNumber(fres.Files), pluralWord(fres.Files, "file", "files"),
 		formatBytes(fres.Bytes), targetDir)
-	fmt.Printf("Restore complete in %s.\n", shortDuration(time.Since(started)))
+	fmt.Printf("Restore complete in %s.\n", shortDuration(noteRestoreElapsed(ctx, started)))
 	printLaravelNextSteps(manifest.Laravel, targetDir)
 	return nil
 }

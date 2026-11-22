@@ -425,7 +425,7 @@ func runRepoDatabaseBackup(ctx context.Context, p repoDBParams) (*model.Snapshot
 	fmt.Fprintf(out, "%s %d %s, %s %s, %s read, %s stored in %d %s, %s.\n", label, meta.TotalTables,
 		pluralWord(int64(meta.TotalTables), tableWord, tablesWord), formatNumber(meta.TotalRows), rowsWord, formatBytes(res.ReadBytes),
 		formatBytes(res.WrittenBytes), res.Snapshot.Stats.NewPacks, pluralWord(res.Snapshot.Stats.NewPacks, "pack", "packs"),
-		shortDuration(time.Since(started)))
+		shortDuration(time.Duration(meta.DurationMs)*time.Millisecond))
 	if len(meta.PartitionedTables) > 0 {
 		// Otherwise the count is one short of the tables a catalogue lists.
 		fmt.Fprintf(out, "%s Partitioned tables are counted by their partitions: %s.\n", label, strings.Join(meta.PartitionedTables, ", "))
@@ -860,7 +860,7 @@ func restoreRepoDatabase(ctx context.Context, rs *repoSnapshot, privateKey, targ
 	noteRestored(ctx, len(got.TableStats), rows)
 	fmt.Printf("Restored %d %s, %s rows, from %s in %s. Every table matched its SHA-256 and its row count.\n",
 		len(got.TableStats), pluralWord(int64(len(got.TableStats)), "table", "tables"), formatNumber(rows), id,
-		shortDuration(time.Since(started)))
+		shortDuration(noteRestoreElapsed(ctx, started)))
 	printCreatedRoles(restorer.CreatedRoles)
 	printCronJobs(restorer.CronJobs)
 	replay.print()
@@ -915,7 +915,7 @@ func restoreRepoSQLite(ctx context.Context, rs *repoSnapshot, privateKey, target
 	noteRestored(ctx, len(got.TableStats), rows)
 	fmt.Printf("Restored %d %s, %s rows, from %s into %s in %s. The database matched its SHA-256 and passed PRAGMA integrity_check.\n",
 		len(got.TableStats), pluralWord(int64(len(got.TableStats)), "table", "tables"), formatNumber(rows), id, target,
-		shortDuration(time.Since(started)))
+		shortDuration(noteRestoreElapsed(ctx, started)))
 	return nil
 }
 
@@ -979,7 +979,7 @@ func restoreRepoEngine(ctx context.Context, rs *repoSnapshot, privateKey, target
 	noteRestored(ctx, len(got.TableStats), rows)
 	fmt.Printf("Restored %d %s, %s %s, from %s in %s. Every file matched its SHA-256, and every %s its count.\n",
 		len(got.TableStats), pluralWord(int64(len(got.TableStats)), tableWord, tablesWord), formatNumber(rows), rowsWord, id,
-		shortDuration(time.Since(started)), tableWord)
+		shortDuration(noteRestoreElapsed(ctx, started)), tableWord)
 	return nil
 }
 

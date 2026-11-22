@@ -166,6 +166,13 @@ func refuseInsecurePersonalToken(serverURL string) error {
 	return refuseInsecureServerURLFor(serverURL, "sign in to", "this request carries a personal access token")
 }
 
+// isLocalhostName reports whether host is localhost or a subdomain of
+// .localhost (RFC 6761 §6.3, always loopback).
+func isLocalhostName(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
+}
+
 func refuseInsecureServerURLFor(serverURL, verb, why string) error {
 	u, err := url.Parse(strings.TrimSpace(serverURL))
 	if err != nil {
@@ -175,7 +182,7 @@ func refuseInsecureServerURLFor(serverURL, verb, why string) error {
 		return nil
 	}
 	host := u.Hostname()
-	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, "host.docker.internal") {
+	if isLocalhostName(host) || strings.EqualFold(host, "host.docker.internal") {
 		return nil
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {

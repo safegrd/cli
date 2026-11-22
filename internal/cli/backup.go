@@ -268,6 +268,15 @@ and never leaves this host.`,
 					return fmt.Errorf("--source-endpoint, --source-region, --source-access-key, --source-secret-key and --source-session-token go with --files s3://bucket/prefix")
 				}
 				if ff == formatRepo {
+					if fi, statErr := os.Stat(filesPath); statErr != nil {
+						retErr := stageErr(model.BackupReasonSource, fmt.Errorf("file backup failed: %w", statErr))
+						reportBackupFailure(ctx, cfg, snapshotID, model.SurfaceTypeFiles, "", retErr, !jsonOutput)
+						return retErr
+					} else if !fi.IsDir() {
+						retErr := stageErr(model.BackupReasonSource, fmt.Errorf("file backup failed: %s is not a directory", filesPath))
+						reportBackupFailure(ctx, cfg, snapshotID, model.SurfaceTypeFiles, "", retErr, !jsonOutput)
+						return retErr
+					}
 					var oneFSFlag *bool
 					if cmd.Flags().Changed("one-filesystem") {
 						oneFSFlag = &oneFS
@@ -867,7 +876,7 @@ func deliverSnapshotRecord(ctx context.Context, serverURL, token string, meta *m
 		// above; it must not suppress "the remote server does not know about
 		// this backup", so this goes to stderr and stays out of the JSON on
 		// stdout.
-		fmt.Fprintf(os.Stderr, "   Remote server:   "+format+"\n", args...)
+		fmt.Fprintf(os.Stderr, "Warning: Remote server:   "+format+"\n", args...)
 	}
 
 	if serverURL == "" {

@@ -773,3 +773,24 @@ func formatBytes(n int64) string {
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
+
+// formatStorageBytes renders a byte count the way the console's formatBytes
+// does: powers of 1024 labelled B, KB, MB, GB, TB, PB, with trailing zeros
+// removed (e.g. 250<<30 -> "250 GB").
+func formatStorageBytes(n int64) string {
+	if n <= 0 {
+		return "0 B"
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KB", "MB", "GB", "TB", "PB"}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < len(units)-1; m /= unit {
+		div *= unit
+		exp++
+	}
+	s := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/float64(div)), "0"), ".")
+	return s + " " + units[exp]
+}

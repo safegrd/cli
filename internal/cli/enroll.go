@@ -39,7 +39,7 @@ func newEnrollCmd() *cobra.Command {
 		Short: "Register this host with the remote server, using an access token or a node token",
 		Long: `Registers this host with the remote server and writes the node token to the config.
 
-Pass a personal access token (sg_pat_...) to register a new node, or a node token
+Pass a personal access token (sg_pat_...) to register a new host, or a node token
 (sg_tok_...) with --node-id to take over one the console already created. With
 neither, it uses the login saved by 'safegrd login'. With no login either, and a
 terminal to answer on, it signs you in through the browser first, as 'safegrd
@@ -213,7 +213,7 @@ The container image enrolls with these alone:
 			// prefix rather than asking the operator to know which flag their
 			// token belongs to.
 			if apiKey == "" && strings.HasPrefix(token, "sg_pat_") {
-				fmt.Printf("Registering a new node with the personal access token.\n")
+				fmt.Printf("Registering a new host with the personal access token.\n")
 				apiKey, token = token, ""
 			}
 
@@ -248,7 +248,7 @@ The container image enrolls with these alone:
 					return fmt.Errorf("a node token authenticates one host that is already enrolled, and this host "+
 						"has no node id of its own yet, so there is nothing to attach the token to.\n"+
 						"  Pass --node-id <id> (the console shows it beside the token) or enroll with a\n"+
-						"  personal access token (sg_pat_...), which registers a new node and issues its\n"+
+						"  personal access token (sg_pat_...), which registers a new host and issues its\n"+
 						"  own token.\n"+
 						"  Nothing was changed: the local key at %s is untouched and no config was written",
 						cfg.Encryption.KeyPath)
@@ -502,7 +502,7 @@ The container image enrolls with these alone:
 					return fmt.Errorf("enrolled, but the remote server did not store the key: save the key above before running a backup")
 				}
 
-				fmt.Printf("Enrolled node %s as '%s'\n", regResp.NodeID, name)
+				fmt.Printf("Enrolled host %s as '%s'\n", regResp.NodeID, name)
 				// Only enough of the token to tell it apart: the whole of it
 				// would stay in terminal scrollback, and in the job log when
 				// enrollment runs in CI. The config file below holds it.
@@ -562,8 +562,8 @@ The container image enrolls with these alone:
 	cmd.Flags().StringVar(&nodeName, "node-name", "", "Name this host is shown under (default: the hostname)")
 	cmd.Flags().StringVar(&projectID, "project", "", "Project ID or slug to attach this host to (default: the organization's default project)")
 	cmd.Flags().StringVar(&nodeIDFlag, "node-id", "",
-		"The node this token belongs to, for --token. The console shows it beside the token. "+
-			"Not needed with a personal access token, which registers a new node.")
+		"The host this token belongs to, for --token. The console shows it beside the token. "+
+			"Not needed with a personal access token, which registers a new host.")
 	cmd.Flags().StringVar(&orgID, "org", "",
 		"Organization to enroll this host into. Only needed when the credential can see more than one: "+
 			"with a single organization it is resolved automatically.")
