@@ -413,9 +413,12 @@ func runDoctorChecks(path string, c *config.CLIConfig) []CheckResult {
 
 	// 1. Private Key Decryption check
 	resolvedKey := c.Encryption.PrivateKey
+	var keyLoadErr error
 	if resolvedKey == "" && c.Encryption.KeyPath != "" {
 		if k, err := crypto.LoadPrivateKey(c.Encryption.KeyPath); err == nil {
 			resolvedKey = k
+		} else {
+			keyLoadErr = err
 		}
 	}
 	if resolvedKey == "" {
@@ -433,6 +436,13 @@ func runDoctorChecks(path string, c *config.CLIConfig) []CheckResult {
 			Status: "FAIL",
 			Message: fmt.Sprintf("%s is missing, so this host cannot restore or drill its backups. "+
 				"Put the key file back from your copy", c.Encryption.KeyPath),
+		})
+	} else if resolvedKey == "" && keyLoadErr != nil {
+		results = append(results, CheckResult{
+			Name:    "Decryption Private Key",
+			Status:  "FAIL",
+			Message: fmt.Sprintf("configured private key is invalid Age format (%v)", keyLoadErr),
+			Fix:     "replace " + c.Encryption.KeyPath + " from your copy, or set SAFEGRD_PRIVATE_KEY to the key",
 		})
 	} else if resolvedKey == "" {
 		fix := "set encryption.key_path to the key file, or SAFEGRD_PRIVATE_KEY to the key"

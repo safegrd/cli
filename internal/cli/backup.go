@@ -891,8 +891,8 @@ func deliverSnapshotRecord(ctx context.Context, serverURL, token string, meta *m
 	// `init` writes a node_id with no enrollment at all, so having a
 	// node_id is not alone proof of enrollment.
 	if token == "" {
-		warn("not reported: no server.token in this config, so this host is standalone.\n" +
-			"                    Run 'safegrd enroll' to report this host's backups to the console.")
+		fmt.Fprintf(os.Stderr, "   Remote server:   not reported: no server.token in this config, so this host is standalone.\n"+
+			"                    Run 'safegrd enroll' to report this host's backups to the console.\n")
 		return "", false
 	}
 	if meta.NodeID == "" {
