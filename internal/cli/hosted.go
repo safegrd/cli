@@ -206,20 +206,39 @@ func (c *hostedClient) call(ctx context.Context, method, sub string, in, out any
 	return nil
 }
 
-// hostedRetryPause is the first pause after a 429; each later one is longer.
+// hostedRetryPause is the first pause after a 429 or transient 5xx; each later
+// one is longer.
 var hostedRetryPause = 2 * time.Second
 
-// callRetry is call, retried while the remote server answers HTTP 429: it
-// asks this host to confirm what it uploaded before it signs more, or to
-// slow down. Every command on hosted storage starts with one of these, and
-// several hosts behind one address share a limit, so a burst waits instead
+// hostedTransientAttempts is how many retries a transient gateway or upstream
+// answer (502, 503, 504) gets on a hosted storage API call: five retries wait
+// 2+4+6+8+10 = 30 seconds in all, enough to ride out a brief server reload or
+// upstream blip without hanging an outage.
+const hostedTransientAttempts = 5
+
+// callRetry is call, retried while the remote server answers HTTP 429 or a
+// transient gateway/upstream error (502, 503, 504): it asks this host to
+// confirm what it uploaded before it signs more, to slow down, or to wait out
+// a brief restart. Every command on hosted storage starts with one of these,
+// and several hosts behind one address share a limit, so a burst waits instead
 // of failing the command. A 429 that is a quota refusal is returned at once.
 func (c *hostedClient) callRetry(ctx context.Context, method, sub string, in, out any) error {
 	for attempt := 0; ; attempt++ {
 		err := c.call(ctx, method, sub, in, out)
 		var he *hostedError
-		if err == nil || !errors.As(err, &he) || he.Status != http.StatusTooManyRequests || attempt >= 20 ||
-			strings.Contains(he.Msg, "backups to hosted storage") || strings.Contains(he.Msg, "downloaded") {
+		if err == nil || !errors.As(err, &he) {
+			return err
+		}
+		switch he.Status {
+		case http.StatusTooManyRequests:
+			if attempt >= 20 || strings.Contains(he.Msg, "backups to hosted storage") || strings.Contains(he.Msg, "downloaded") {
+				return err
+			}
+		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			if attempt >= hostedTransientAttempts {
+				return err
+			}
+		default:
 			return err
 		}
 		select {

@@ -184,7 +184,7 @@ func (h *hostedRepo) OpenEpoch(ctx context.Context, req sink.OpenRequest) (sink.
 		body["chunker"] = req.Chunker
 	}
 	var v hostedEpochView
-	if err := h.c.call(ctx, http.MethodPost, "/repo/epochs", body, &v); err != nil {
+	if err := h.callRetry(ctx, http.MethodPost, "/repo/epochs", body, &v); err != nil {
 		return sink.Opened{}, err
 	}
 	e, err := h.remember(v)
@@ -522,21 +522,34 @@ func (h *hostedRepo) signed(ctx context.Context, key string) (signedGet, error) 
 	return g, nil
 }
 
+// forgetSigned drops a cached GET URL when the bucket refused it, without
+// removing a fresher URL another goroutine already signed for key.
+func (h *hostedRepo) forgetSigned(key, staleURL string) {
+	h.mu.Lock()
+	if cur, ok := h.gets[key]; ok && cur.url == staleURL {
+		delete(h.gets, key)
+	}
+	h.mu.Unlock()
+}
+
 // fetch reads key, or a range of it, from its signed URL. A read is
 // harmless to repeat, so a dropped connection or a 5xx is tried again.
+// A cached signed URL that the bucket refuses with 401 or 403 (expired across
+// a retry pause or clock skew) is dropped and re-signed once before failing.
 func (h *hostedRepo) fetch(ctx context.Context, key string, rng string) ([]byte, error) {
-	g, err := h.signed(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	h.mu.Lock()
-	if h.read == nil {
-		h.read = map[string]bool{}
-	}
-	h.read[key] = true
-	h.mu.Unlock()
 	var body []byte
-	err = retryTransfer(ctx, func() (bool, error) {
+	resigned := false
+	err := retryTransfer(ctx, func() (bool, error) {
+		g, err := h.signed(ctx, key)
+		if err != nil {
+			return true, err
+		}
+		h.mu.Lock()
+		if h.read == nil {
+			h.read = map[string]bool{}
+		}
+		h.read[key] = true
+		h.mu.Unlock()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.url, nil)
 		if err != nil {
 			return true, err
@@ -553,6 +566,11 @@ func (h *hostedRepo) fetch(ctx context.Context, key string, rng string) ([]byte,
 		case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
 			body = nil
 			return true, nil
+		case (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && !resigned:
+			h.forgetSigned(key, g.url)
+			resigned = true
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			return false, fmt.Errorf("hosted storage refused the download of %s: HTTP %d %s", key, resp.StatusCode, strings.TrimSpace(string(msg)))
 		case resp.StatusCode/100 != 2:
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			return !transient(resp.StatusCode), fmt.Errorf("hosted storage refused the download of %s: HTTP %d %s", key, resp.StatusCode, strings.TrimSpace(string(msg)))

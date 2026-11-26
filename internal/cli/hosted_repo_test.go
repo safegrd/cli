@@ -35,6 +35,8 @@ type fakeRepoHosted struct {
 	// held yet".
 	uploadedScript []int
 	uploadedCalls  int
+	commitScript   []int
+	commitCalls    int
 	epochClosed    bool
 	// epochs is what GET /repo/epochs answers; epochLists and objectLists
 	// count the listings.
@@ -120,10 +122,25 @@ func (f *fakeRepoHosted) serve(w http.ResponseWriter, r *http.Request) {
 			msg = "Epoch e202610-00000000 is closed; ask for the current epoch again."
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	case strings.HasPrefix(r.URL.Path, api+"/repo/epochs/") && strings.HasSuffix(r.URL.Path, "/commit"):
+		f.commitCalls++
+		status := http.StatusOK
+		if len(f.commitScript) > 0 {
+			status, f.commitScript = f.commitScript[0], f.commitScript[1:]
+		}
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write([]byte(`{}`))
+		}
 	case r.URL.Path == "/bucket/get":
 		f.gets++
-		if f.next(&f.getScript) == "503" {
+		switch f.next(&f.getScript) {
+		case "503":
 			http.Error(w, "SlowDown", http.StatusServiceUnavailable)
+			return
+		case "401":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Error><Code>Unauthorized</Code></Error>`))
 			return
 		}
 		b, ok := f.objects[r.URL.Query().Get("k")]
@@ -449,5 +466,78 @@ func TestDoctorsCountReadsOneSidecar(t *testing.T) {
 	}
 	if f.downloads != 0 || f.gets != 0 {
 		t.Fatalf("listing alone signed %d and read %d objects", f.downloads, f.gets)
+	}
+}
+
+// A transient 502 or 503 from the remote server (such as a server restart or
+// upstream blip during Commit) is retried instead of failing the backup at the
+// final step. A 400 is returned immediately.
+func TestHostedRepoCommitRetriesTransientGatewayErrors(t *testing.T) {
+	saved := hostedRetryPause
+	hostedRetryPause = time.Millisecond
+	defer func() { hostedRetryPause = saved }()
+
+	f := newFakeRepoHosted(t)
+	f.commitScript = []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusOK}
+	ep := format.Epoch{EpochID: "e202611-00000001"}
+	if err := f.repo().Commit(context.Background(), ep, sink.RunCommit{SnapshotID: "snap-1", RunID: "run-1"}); err != nil {
+		t.Fatalf("Commit after 502+503: %v", err)
+	}
+	if f.commitCalls != 3 {
+		t.Fatalf("commit calls = %d, want 3", f.commitCalls)
+	}
+
+	f.commitCalls = 0
+	f.commitScript = []int{http.StatusBadRequest}
+	if err := f.repo().Commit(context.Background(), ep, sink.RunCommit{SnapshotID: "snap-2", RunID: "run-2"}); err == nil {
+		t.Fatal("Commit on 400 succeeded, want error")
+	}
+	if f.commitCalls != 1 {
+		t.Fatalf("commit calls on 400 = %d, want 1 (no retry)", f.commitCalls)
+	}
+}
+
+// A cached presigned GET URL that the bucket rejects with 401 (for example
+// after clock skew or a slow retry crossing the URL's TTL) is forgotten and
+// re-signed once before failing.
+func TestHostedRepoGetResignsOnceAfterHTTP401(t *testing.T) {
+	saved := hostedTransferBackoff
+	hostedTransferBackoff = time.Millisecond
+	defer func() { hostedTransferBackoff = saved }()
+
+	f := newFakeRepoHosted(t)
+	f.objects["catalog/run1.age"] = []byte("encrypted-catalog")
+	h := f.repo()
+
+	// Populate the signed URL cache first (as Prefetch does).
+	if err := h.Prefetch(context.Background(), []string{"catalog/run1.age"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.downloads != 1 {
+		t.Fatalf("prefetch downloads = %d, want 1", f.downloads)
+	}
+
+	// First GET hits 401 on the cached URL; fetch drops the cached URL,
+	// asks /repo/download for a fresh one, and succeeds on the second GET.
+	f.getScript = []string{"401", "ok"}
+	got, err := h.Get(context.Background(), "catalog/run1.age")
+	if err != nil {
+		t.Fatalf("Get after 401 re-sign: %v", err)
+	}
+	if string(got) != "encrypted-catalog" {
+		t.Fatalf("got %q, want encrypted-catalog", got)
+	}
+	if f.downloads != 2 || f.gets != 2 {
+		t.Fatalf("downloads=%d gets=%d, want 2 and 2", f.downloads, f.gets)
+	}
+
+	// Persistent 401 gives up after one re-sign instead of looping forever.
+	f.downloads, f.gets = 0, 0
+	f.getScript = []string{"401", "401", "401"}
+	if _, err := h.Get(context.Background(), "catalog/run1.age"); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("persistent 401: got %v, want HTTP 401 error", err)
+	}
+	if f.downloads != 1 || f.gets != 2 {
+		t.Fatalf("persistent 401: downloads=%d gets=%d, want 1 re-sign and 2 GETs", f.downloads, f.gets)
 	}
 }
