@@ -56,7 +56,7 @@ func TableDefinition(preData, postData, sequences, schema, table string, owned [
 	if !ok {
 		return TableDDL{}, false
 	}
-	ddl.Create, ddl.ForeignKeys = b.String(), fk.String()
+	ddl.Create, ddl.ForeignKeys = StripInternalAttOptions(b.String()), fk.String()
 	// sequences.sql names a sequence fully quoted ('"public"."orders_id_seq"');
 	// pg_dump's own setval does not quote what needs none.
 	var forms []string

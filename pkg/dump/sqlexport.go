@@ -279,6 +279,7 @@ var sessionSetLineRe = regexp.MustCompile(`(?m)^SET ([a-z_]+) = ([^;\n]*);$`)
 // database's provider owns, is dropped as the restore drops it.
 func portableSQL(sqlText string) string {
 	sqlText = extensionCommentRe.ReplaceAllString(sqlText, "")
+	sqlText = StripInternalAttOptions(sqlText)
 	return sessionSetLineRe.ReplaceAllStringFunc(sqlText, func(line string) string {
 		m := sessionSetLineRe.FindStringSubmatch(line)
 		name, value := m[1], strings.TrimSpace(m[2])

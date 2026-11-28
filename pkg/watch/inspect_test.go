@@ -104,12 +104,17 @@ func TestAClusterDumpIsReadAndNotLoaded(t *testing.T) {
 // PostgreSQL 16 sandbox), everything else as it was.
 func TestTheLoadFilterLeavesOutJobsCommentsAndUnknownSettings(t *testing.T) {
 	in := "SET statement_timeout = 0;\nSET transaction_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n" +
-		"COMMENT ON EXTENSION pg_cron IS 'x';\nCOPY cron.job (jobid) FROM stdin;\n1\n\\.\nCOPY public.users (id) FROM stdin;\n1\n\\.\n"
+		"COMMENT ON EXTENSION pg_cron IS 'x';\n" +
+		"ALTER TABLE ONLY public.users ALTER COLUMN id SET (pg_attver=24349616);\n" +
+		"ALTER TABLE ONLY public.users ALTER COLUMN name SET (pg_attver=24349616, n_distinct=10);\n" +
+		"COPY cron.job (jobid) FROM stdin;\n1\n\\.\nCOPY public.users (id) FROM stdin;\n1\n\\.\n"
 	var out strings.Builder
 	if err := filterSQL(strings.NewReader(in), &out, map[string]bool{"statement_timeout": true, "search_path": true}); err != nil {
 		t.Fatal(err)
 	}
-	want := "SET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\nCOPY public.users (id) FROM stdin;\n1\n\\.\n"
+	want := "SET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n" +
+		"ALTER TABLE ONLY public.users ALTER COLUMN name SET (n_distinct=10);\n" +
+		"COPY public.users (id) FROM stdin;\n1\n\\.\n"
 	if out.String() != want {
 		t.Errorf("filtered:\n%s\nwant:\n%s", out.String(), want)
 	}

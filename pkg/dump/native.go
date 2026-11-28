@@ -492,6 +492,7 @@ func (d *NativeDumper) Dump(ctx context.Context, databaseName string, dst io.Wri
 		if err != nil {
 			return nil, err
 		}
+		preData = []byte(StripInternalAttOptions(string(preData)))
 		if postData, err = pgDump.Section(ctx, d.databaseURL, snapshot, "post-data", pgDumpArgs...); err != nil {
 			return nil, err
 		}
@@ -1708,6 +1709,69 @@ func filterSequenceSQL(sqlText string, keep func(schema string) bool) string {
 // restore. The comment is the extension's stock description; nothing is lost.
 var extensionCommentRe = regexp.MustCompile(`(?m)^COMMENT ON EXTENSION [^\n]*;\n`)
 
+var alterColumnSetRe = regexp.MustCompile(`^(ALTER TABLE (?:ONLY )?.+ ALTER COLUMN .+ SET \()([^()\n]+)(\);)$`)
+
+// StripInternalAttOptions removes PostgreSQL's internal pg_attver attribute
+// option from ALTER TABLE ... ALTER COLUMN ... SET (...) lines. Patched
+// PostgreSQL releases store pg_attver in pg_attribute.attoptions; older
+// pg_dump binaries emit it verbatim, and older servers reject it with
+// SQLSTATE 22023 ("unrecognized parameter \"pg_attver\""). When pg_attver is
+// the only option, the line is dropped; other options beside it are kept.
+func StripInternalAttOptions(sqlText string) string {
+	if !strings.Contains(sqlText, "pg_attver=") {
+		return sqlText
+	}
+	var b strings.Builder
+	b.Grow(len(sqlText))
+	for _, chunk := range strings.SplitAfter(sqlText, "\n") {
+		if chunk == "" {
+			continue
+		}
+		line := strings.TrimRight(chunk, "\r\n")
+		eol := chunk[len(line):]
+		rewritten, keep := StripInternalAttOptionsLine(line)
+		if !keep {
+			continue
+		}
+		b.WriteString(rewritten)
+		b.WriteString(eol)
+	}
+	return b.String()
+}
+
+// StripInternalAttOptionsLine removes pg_attver entries from one SQL line.
+// keep is false when pg_attver was the statement's only attribute option.
+func StripInternalAttOptionsLine(line string) (rewritten string, keep bool) {
+	if !strings.Contains(line, "pg_attver=") {
+		return line, true
+	}
+	m := alterColumnSetRe.FindStringSubmatch(line)
+	if m == nil {
+		return line, true
+	}
+	parts := strings.Split(m[2], ",")
+	kept := make([]string, 0, len(parts))
+	removed := false
+	for _, p := range parts {
+		opt := strings.TrimSpace(p)
+		if opt == "" {
+			continue
+		}
+		if k, _, ok := strings.Cut(opt, "="); ok && strings.TrimSpace(k) == "pg_attver" {
+			removed = true
+			continue
+		}
+		kept = append(kept, opt)
+	}
+	if !removed {
+		return line, true
+	}
+	if len(kept) == 0 {
+		return "", false
+	}
+	return m[1] + strings.Join(kept, ", ") + m[3], true
+}
+
 // dropUnknownSettings removes the session SETs pg_dump writes for a setting
 // the target server does not have. pg_dump writes for its own version, not the
 // server's: pg_dump 18 sets transaction_timeout, which a PostgreSQL 16 server
@@ -1715,6 +1779,7 @@ var extensionCommentRe = regexp.MustCompile(`(?m)^COMMENT ON EXTENSION [^\n]*;\n
 // error off; a restore that stops at the first error has to not send it.
 func dropUnknownSettings(sqlText string, known map[string]bool) string {
 	sqlText = extensionCommentRe.ReplaceAllString(sqlText, "")
+	sqlText = StripInternalAttOptions(sqlText)
 	return sessionSetRe.ReplaceAllStringFunc(sqlText, func(line string) string {
 		if known[sessionSetRe.FindStringSubmatch(line)[1]] {
 			return line

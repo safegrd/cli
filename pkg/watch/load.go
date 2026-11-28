@@ -213,6 +213,10 @@ func filterSQL(src io.Reader, dst io.Writer, known map[string]bool) error {
 		if m := setConfigRe.FindStringSubmatch(line); m != nil && !known[m[1]] && !strings.Contains(m[1], ".") {
 			continue
 		}
+		var keep bool
+		if line, keep = dump.StripInternalAttOptionsLine(line); !keep {
+			continue
+		}
 		if _, err := w.WriteString(line + "\n"); err != nil {
 			return err
 		}

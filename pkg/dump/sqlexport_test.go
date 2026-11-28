@@ -32,6 +32,39 @@ func TestPortableSQLGuardsEverySessionSet(t *testing.T) {
 	}
 }
 
+func TestStripInternalAttOptionsDropsPgAttverAndKeepsOtherOptions(t *testing.T) {
+	in := "CREATE TABLE public.orders (\n    id integer NOT NULL,\n    total bigint NOT NULL\n);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN id SET (pg_attver=24349616, n_distinct=10);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN total SET (pg_attver=24349616);\n" +
+		"ALTER TABLE ONLY public.\"weird col\" ALTER COLUMN \"my (col)\" SET (pg_attver=24358488);\n" +
+		"ALTER TABLE public.orders ALTER COLUMN id SET (n_distinct=-0.5, pg_attver=24349616, n_distinct_inherited=2);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN total SET (n_distinct=5);\n" +
+		"INSERT INTO public.notes VALUES ('pg_attver=1');\n"
+
+	want := "CREATE TABLE public.orders (\n    id integer NOT NULL,\n    total bigint NOT NULL\n);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN id SET (n_distinct=10);\n" +
+		"ALTER TABLE public.orders ALTER COLUMN id SET (n_distinct=-0.5, n_distinct_inherited=2);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN total SET (n_distinct=5);\n" +
+		"INSERT INTO public.notes VALUES ('pg_attver=1');\n"
+
+	if got := StripInternalAttOptions(in); got != want {
+		t.Errorf("StripInternalAttOptions:\n%s\nwant:\n%s", got, want)
+	}
+	if got := dropUnknownSettings(in, map[string]bool{}); got != want {
+		t.Errorf("dropUnknownSettings:\n%s\nwant:\n%s", got, want)
+	}
+	if got := portableSQL(in); got != want {
+		t.Errorf("portableSQL:\n%s\nwant:\n%s", got, want)
+	}
+	preData := "--\n-- Name: orders; Type: TABLE; Schema: public; Owner: -\n--\n\n" +
+		"CREATE TABLE public.orders (id integer);\n" +
+		"ALTER TABLE ONLY public.orders ALTER COLUMN id SET (pg_attver=24349616);\n"
+	ddl, ok := TableDefinition(preData, "", "", "public", "orders", nil)
+	if !ok || strings.Contains(ddl.Create, "pg_attver") {
+		t.Errorf("TableDefinition ok=%v kept pg_attver:\n%s", ok, ddl.Create)
+	}
+}
+
 func TestCountBinaryCopyRows(t *testing.T) {
 	var b bytes.Buffer
 	b.WriteString("PGCOPY\n\xff\r\n\x00")
