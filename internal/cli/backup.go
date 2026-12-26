@@ -843,6 +843,43 @@ func warnIfThreatShieldFroze(meta *model.SnapshotMetadata) {
 	}
 }
 
+// snapshotRecordTimeout bounds one attempt to record a snapshot, and
+// snapshotRecordPause is the wait before the second. Variables for a test.
+var (
+	snapshotRecordTimeout = 30 * time.Second
+	snapshotRecordPause   = 3 * time.Second
+)
+
+// postSnapshotRecord sends the record, a second time after a pause when the
+// first attempt got no answer at all. A second copy is harmless: the remote
+// server keys the record on the snapshot id.
+func postSnapshotRecord(ctx context.Context, serverURL, token string, body []byte) (*http.Response, error) {
+	client := &http.Client{Timeout: snapshotRecordTimeout}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, lastErr
+			case <-time.After(snapshotRecordPause):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/snapshots", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("User-Agent", UserAgent())
+		resp, err := client.Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
 // sendMetadataToServer reports a finished backup to the remote server, and says
 // so when it cannot.
 // The backup itself is already on disk by the time this runs, and a remote
@@ -907,17 +944,12 @@ func deliverSnapshotRecord(ctx context.Context, serverURL, token string, meta *m
 		return "could not encode the snapshot metadata: " + err.Error(), false
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", serverURL+"/api/v1/snapshots", bytes.NewReader(body))
-	if err != nil {
-		warn("NOT RECORDED: %v", err)
-		return err.Error(), false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("User-Agent", UserAgent())
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
+	// The backup is done by now, so waiting on the remote server costs
+	// nothing but time. 5 seconds was too short: a server busy at the top
+	// of the hour took just over that to record a snapshot, and a backup
+	// run once (cron, a systemd timer) has no daemon to send it again, so
+	// its record was lost. A request that got no answer is tried once more.
+	resp, err := postSnapshotRecord(ctx, serverURL, token, body)
 	if err != nil {
 		// The network is down or the remote server is. The backup is fine and
 		// its manifest is beside it, but the console does not know about it

@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/safegrd/cli/pkg/model"
 )
@@ -128,5 +131,37 @@ func TestAStandaloneHostIsNotWarnedAndSendsNothing(t *testing.T) {
 		if strings.Contains(out, "NOT RECORDED") || len(api.Calls("/api/v1/snapshots")) != 0 {
 			t.Errorf("standalone backup of %+v was warned (%q) or contacted the server (%d requests)", meta, out, len(api.Calls("/api/v1/snapshots")))
 		}
+	}
+}
+
+// A remote server slower than one attempt still gets the record. A backup run
+// once, by cron or a systemd timer, has no daemon to send it again, and SafeGrd's
+// own hourly backup lost its record this way whenever the server took just over
+// the old 5 seconds to answer.
+func TestASlowRemoteServerStillGetsTheRecord(t *testing.T) {
+	oldTimeout, oldPause := snapshotRecordTimeout, snapshotRecordPause
+	snapshotRecordTimeout, snapshotRecordPause = 300*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { snapshotRecordTimeout, snapshotRecordPause = oldTimeout, oldPause })
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			time.Sleep(time.Second) // longer than one attempt waits
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"snapshot_id":"snap-slow"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	var reason string
+	out := captureStderr(t, func() {
+		reason = sendMetadataToServer(context.Background(), srv.URL, "sg_tok_fine",
+			&model.SnapshotMetadata{SnapshotID: "snap-slow", NodeID: "node-1"}, false)
+	})
+	if reason != "" || strings.Contains(out, "NOT RECORDED") {
+		t.Fatalf("the record was not sent on the second attempt: reason %q, output %q", reason, out)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("the remote server was asked %d times, want 2", got)
 	}
 }
